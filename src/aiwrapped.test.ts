@@ -480,6 +480,28 @@ describe("other machines", () => {
     await collect(mine, found.bundles, c, () => {});
     expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 2000000]);
   });
+  it("prefers the cursor copy with activity in the year", async () => {
+    const make = (d: string, conversation: unknown[]) => {
+      const dir = join(root, d);
+      mkdirSync(dir, { recursive: true });
+      const db = new DatabaseSync(join(dir, "state.vscdb"));
+      db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+      db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run("composerData:yr", JSON.stringify({ composerId: "yr", createdAt: Date.parse("2025-06-01T16:00:00Z"), conversation }));
+      db.close();
+      return join(dir, "state.vscdb");
+    };
+    const turn = (i: number, at: string) => [{ bubbleId: "u" + i, type: 1, text: "go " + i, createdAt: Date.parse(at) }, { bubbleId: "a" + i, type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } }];
+    const prefix = turn(0, "2025-06-01T16:00:00Z");
+    const big = make("cur-yr-big", [...prefix, ...turn(1, "2025-06-02T16:00:00Z"), ...turn(2, "2025-06-03T16:00:00Z")]);
+    const resumed = make("cur-yr-resumed", [...prefix, ...turn(9, "2026-03-02T16:00:00Z")]);
+    for (const order of [[big, resumed], [resumed, big]]) {
+      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, imports: [], homes: [] });
+      const mine = found.sources.filter((s) => order.includes(s.path));
+      const c = new Collector(window);
+      await collect(mine, found.bundles, c, () => {});
+      expect(c.messages.filter((m) => m.role === "user").length).toBe(1);
+    }
+  });
   it("keeps a known account when an identity-free copy supplies its messages", async () => {
     const row = (uuid: string, ts: string) => ({ type: "user", uuid, sessionId: "dup-" + uuid, timestamp: ts, message: { role: "user", content: "hi " + uuid } });
     const known = join(root, "id-known");

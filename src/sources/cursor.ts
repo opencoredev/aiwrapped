@@ -88,8 +88,9 @@ const composerId = (data: Json, key: string): string => str(data.composerId) ?? 
 
 export interface CursorCopies { owner: Map<string, string>; holders: Map<string, string[]> }
 
-export async function pickCursorCopies(paths: string[]): Promise<CursorCopies> {
-  const best = new Map<string, { path: string; bubbles: number; bytes: number }>();
+export async function pickCursorCopies(paths: string[], window: { start: number; end: number }): Promise<CursorCopies> {
+  const best = new Map<string, { path: string; inWindow: number; bubbles: number; bytes: number }>();
+  const within = (ts: number) => Number.isFinite(ts) && ts >= window.start && ts < window.end;
   const holders = new Map<string, string[]>();
   for (const path of paths) {
     const db = await open(path);
@@ -102,10 +103,13 @@ export async function pickCursorCopies(paths: string[]): Promise<CursorCopies> {
         if (!data) continue;
         const id = composerId(data, row.key);
         const usable = usableBubbles(data, id, bubble);
+        const created = time(data.createdAt);
+        const inWindow = usable.filter((b) => within(Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : created)).length;
         const bytes = usable.reduce((n, b) => n + JSON.stringify(b).length, 0);
-        holders.set(id, [...(holders.get(id) ?? []), path]);
+        if (inWindow > 0) holders.set(id, [...(holders.get(id) ?? []), path]);
         const cur = best.get(id);
-        if (!cur || usable.length > cur.bubbles || (usable.length === cur.bubbles && bytes > cur.bytes)) best.set(id, { path, bubbles: usable.length, bytes });
+        const better = !cur || inWindow > cur.inWindow || (inWindow === cur.inWindow && (usable.length > cur.bubbles || (usable.length === cur.bubbles && bytes > cur.bytes)));
+        if (better) best.set(id, { path, inWindow, bubbles: usable.length, bytes });
       }
     } catch {
       continue;

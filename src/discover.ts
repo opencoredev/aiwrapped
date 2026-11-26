@@ -89,14 +89,14 @@ export async function discover(o: Overrides): Promise<Discovered> {
   const homes = uniq(o.homes);
   for (const h of homes) if (!(await stat(h).then((s) => s.isDirectory(), () => false))) throw new Error("no folder at " + h);
   const roots = uniq([homedir(), ...homes]);
-  const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(roots, /^\.claude([-_.][\w.-]+)?$/, ["projects"])), ...o.claudeDirs]);
+  const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(roots, /^\.claude([-_.][^ /]+)?$/, ["projects"])), ...o.claudeDirs]);
   for (const dir of claude) {
     const files = await claudeCodeFiles(dir);
     if (files.length === 0) continue;
     const mail = await claudeEmail(dir, roots);
     sources.push({ id: nextId("claude-code"), tool: "claude-code", account: mail ?? tilde(dir), email: mail, path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
-  const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(roots, /^\.codex([-_.][\w.-]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
+  const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(roots, /^\.codex([-_.][^ /]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
   for (const dir of codex) {
     const files = await codexFiles(dir);
     if (files.length === 0) continue;
@@ -143,7 +143,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     }
   };
   const claude = claudeReplies();
-  const cursorCopies = await pickCursorCopies(sources.filter((s) => s.tool === "cursor").map((s) => s.path));
+  const cursorCopies = await pickCursorCopies(sources.filter((s) => s.tool === "cursor").map((s) => s.path), c.window);
   for (const s of sources) {
     let done = 0;
     const tick = () => {

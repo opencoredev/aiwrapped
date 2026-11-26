@@ -94,6 +94,21 @@ function prompts(seq: Turn[]): { ts: number; text: string }[] {
 
 const QUIET_EVENTS = new Set(["user_message", "token_count", "task_started", "thread_settings_applied", "turn_context", "world_state"]);
 
+export async function hasActivityIn(file: string, inWindow: (ts: number) => boolean): Promise<boolean> {
+  const input = createReadStream(file, { encoding: "utf8" });
+  const rl = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      const o = obj(parseJson(line));
+      if (o && obj(o.payload) && inWindow(time(o.timestamp))) return true;
+    }
+  } finally {
+    rl.close();
+    input.destroy();
+  }
+  return false;
+}
+
 async function sessionId(file: string): Promise<string> {
   const input = createReadStream(file, { encoding: "utf8" });
   const rl = createInterface({ input, crlfDelay: Infinity });
@@ -208,6 +223,9 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
       }
     });
     for (const u of prompts(seq)) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
-    if (active) onActive?.(picked.holders.get(file) ?? [file]);
+    if (!active || !onActive) return;
+    const live: string[] = [];
+    for (const f of picked.holders.get(file) ?? [file]) if (f === file || (await hasActivityIn(f, (ts) => c.inWindow(ts)))) live.push(f);
+    onActive(live);
   });
 }
