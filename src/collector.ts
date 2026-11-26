@@ -7,6 +7,7 @@ export class Collector {
   readonly edits: CodeEdit[] = [];
   readonly toolCalls: ToolCall[] = [];
   private readonly seen = new Set<string>();
+  readonly present = new Set<string>();
 
   readonly window: Window;
 
@@ -26,12 +27,14 @@ export class Collector {
 
   message(source: Source, m: { ts: number; session: string; role: "user" | "assistant"; byAgent: boolean; text: string; model?: string | null; project?: string | null; counts?: TextCounts; counted?: boolean }): void {
     if (!this.inWindow(m.ts)) return;
+    this.present.add(source.id);
     const counts = m.counts ?? analyze(m.text, m.role);
     this.messages.push({ ...counts, ts: m.ts, sourceId: source.id, session: source.id + ":" + m.session, role: m.role, byAgent: m.byAgent, counted: m.counted ?? true, model: m.model ?? null, project: m.project ?? null });
   }
 
   addUsage(source: Source, u: Omit<Usage, "sourceId">): void {
     if (!this.inWindow(u.ts)) return;
+    this.present.add(source.id);
     if (u.input + u.output + u.cacheRead + u.cacheWrite <= 0) return;
     this.usage.push({ ...u, sourceId: source.id });
   }

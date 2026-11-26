@@ -242,7 +242,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     .sort((a, b) => b.share - a.share || a.label.localeCompare(b.label));
 
   const used = new Set(sourceStats.map((s) => s.id));
-  const accountKeys = [...new Set(sources.filter((s) => used.has(s.id) || (s.lastActive !== null && s.lastActive >= c.window.start && s.lastActive < c.window.end)).map((s) => accountKey(s.tool, s.email)))].sort();
+  const accountKeys = [...new Set(sources.filter((s) => used.has(s.id) || c.present.has(s.id)).map((s) => accountKey(s.tool, s.email)))].sort();
 
   let longest = { prompts: 0, replies: 0 };
   for (const s of [...sessions.values()]) if (s.prompts + s.replies > longest.prompts + longest.replies) longest = s;

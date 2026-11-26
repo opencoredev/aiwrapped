@@ -480,14 +480,24 @@ describe("other machines", () => {
     await collect(mine, found.bundles, c, () => {});
     expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 2000000]);
   });
-  it("keeps a known account when an identity-free copy supplies its messages", () => {
-    const c = new Collector(window);
-    const known: Source = { id: "claude-code", tool: "claude-code", account: "a@x.dev", email: "a@x.dev", path: "k", files: 1, lastActive: Date.parse("2026-10-01T00:00:00Z") };
-    const other: Source = { id: "claude-code-2", tool: "claude-code", account: "b@x.dev", email: "b@x.dev", path: "o", files: 1, lastActive: Date.parse("2026-10-01T00:00:00Z") };
-    const copy: Source = { id: "claude-code-3", tool: "claude-code", account: "copy", path: "c", files: 1, lastActive: Date.parse("2026-10-01T00:00:00Z") };
-    c.message(copy, { ts: Date.parse("2026-10-01T12:00:00Z"), session: "s", role: "user", byAgent: false, text: "hi", model: null });
-    c.message(other, { ts: Date.parse("2026-10-02T12:00:00Z"), session: "t", role: "user", byAgent: false, text: "hi", model: null });
-    expect(computeStats(c, [known, other, copy], { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") }).accountCount).toBe(2);
+  it("keeps a known account when an identity-free copy supplies its messages", async () => {
+    const row = (uuid: string, ts: string) => ({ type: "user", uuid, sessionId: "dup-" + uuid, timestamp: ts, message: { role: "user", content: "hi " + uuid } });
+    const known = join(root, "id-known");
+    const other = join(root, "id-other");
+    const copy = join(root, "id-copy");
+    writeClaude(known, "d1", [row("d1", "2026-10-01T12:00:00Z")]);
+    writeFileSync(join(known, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "a@x.dev" } }));
+    writeClaude(other, "d2", [row("d2", "2026-10-02T12:00:00Z")]);
+    writeFileSync(join(other, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "b@x.dev" } }));
+    writeClaude(copy, "d1", [row("d1", "2026-10-01T12:00:00Z")]);
+    for (const order of [[copy, known, other], [known, other, copy]]) {
+      const found = await discover({ claudeDirs: order, codexDirs: [], cursorDbs: [], imports: [], homes: [] });
+      const mine = found.sources.filter((s) => order.includes(s.path));
+      const c = new Collector(window);
+      await collect(mine, found.bundles, c, () => {});
+      const w = computeStats(c, mine, { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") });
+      expect([w.prompts, w.accountCount]).toEqual([2, 2]);
+    }
   });
   it("reads a cursor chat copied to two machines once", async () => {
     const dbs = ["cur-a", "cur-b"].map((d) => {

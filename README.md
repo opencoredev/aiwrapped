@@ -47,8 +47,9 @@ Copy each other machine's logs into a folder, then pass the folder with `--inclu
 
 ```bash
 rsync -a -m \
-  --include='/.claude/' --include='/.claude[-_.]*/' --include='/.claude*/projects/' --include='/.claude*/projects/**/' --include='/.claude*/projects/**.jsonl' \
-  --include='/.codex/' --include='/.codex[-_.]*/' --include='/.codex*/sessions/' --include='/.codex*/sessions/**/' --include='/.codex*/sessions/**/rollout-*.jsonl' --include='/.codex*/sessions/rollout-*.jsonl' \
+  --exclude='/.claude* */' --exclude='/.codex* */' \
+  --include='/.claude/' --include='/.claude[-_.]?*/' --include='/.claude*/projects/' --include='/.claude*/projects/**/' --include='/.claude*/projects/**.jsonl' \
+  --include='/.codex/' --include='/.codex[-_.]?*/' --include='/.codex*/sessions/' --include='/.codex*/sessions/**/' --include='/.codex*/sessions/**/rollout-*.jsonl' --include='/.codex*/sessions/rollout-*.jsonl' \
   --include='/.codex*/archived_sessions/' --include='/.codex*/archived_sessions/**/' --include='/.codex*/archived_sessions/**/rollout-*.jsonl' --include='/.codex*/archived_sessions/rollout-*.jsonl' \
   --exclude='*' other-box: ./other-box/
 npx aiwrapped --include ./other-box

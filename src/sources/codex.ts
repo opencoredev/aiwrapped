@@ -111,16 +111,20 @@ async function sessionId(file: string): Promise<string> {
   return file;
 }
 
-export async function pickCodexCopies(files: string[]): Promise<Set<string>> {
+export interface CodexCopies { keep: Set<string>; holders: Map<string, string[]> }
+
+export async function pickCodexCopies(files: string[]): Promise<CodexCopies> {
   const best = new Map<string, { file: string; size: number }>();
+  const byId = new Map<string, string[]>();
   await pool(files, 8, async (file) => {
     const s = await stat(file).catch(() => null);
     if (!s) return;
     const id = await sessionId(file);
+    byId.set(id, [...(byId.get(id) ?? []), file]);
     const cur = best.get(id);
     if (!cur || s.size > cur.size || (s.size === cur.size && file < cur.file)) best.set(id, { file, size: s.size });
   });
-  return new Set([...best.values()].map((b) => b.file));
+  return { keep: new Set([...best.values()].map((b) => b.file)), holders: new Map([...best].map(([id, b]) => [b.file, byId.get(id) ?? [b.file]])) };
 }
 
 export async function recentCodexFiles(dir: string, since: number): Promise<string[]> {
@@ -132,9 +136,10 @@ export async function recentCodexFiles(dir: string, since: number): Promise<stri
   return out;
 }
 
-export async function readCodex(source: Source, c: Collector, onFile: () => void, allowed?: Set<string>): Promise<void> {
+export async function readCodex(source: Source, c: Collector, onFile: () => void, copies?: CodexCopies, onActive?: (files: string[]) => void): Promise<void> {
   const all = await codexFiles(source.path);
-  const keep = allowed ?? (await pickCodexCopies(await recentCodexFiles(source.path, c.window.start)));
+  const picked = copies ?? (await pickCodexCopies(await recentCodexFiles(source.path, c.window.start)));
+  const keep = picked.keep;
   const files = all.filter((f) => keep.has(f));
   for (let i = files.length; i < all.length; i++) onFile();
   await pool(files, 6, async (file) => {
@@ -145,11 +150,13 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
     let byAgent = false;
     let prev: Totals = { input: 0, cached: 0, output: 0 };
     const seq: Turn[] = [];
+    let active = false;
     await forEachLine(file, (line) => {
       const o = obj(parseJson(line));
       const p = obj(o?.payload);
       if (!o || !p) return;
       const ts = time(o.timestamp);
+      if (c.inWindow(ts)) active = true;
       if (o.type === "session_meta") {
         session = str(p.id) ?? session;
         proj = projectName(str(p.cwd)) ?? proj;
@@ -201,5 +208,6 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
       }
     });
     for (const u of prompts(seq)) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
+    if (active) onActive?.(picked.holders.get(file) ?? [file]);
   });
 }

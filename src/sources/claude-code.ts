@@ -51,6 +51,7 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       if (!o || !msg) return;
       const ts = time(o.timestamp);
       if (!c.inWindow(ts)) return;
+      c.present.add(source.id);
       const uuid = str(o.uuid);
       const session = str(o.sessionId) ?? file;
       const project = projectName(str(o.cwd));

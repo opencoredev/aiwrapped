@@ -128,10 +128,22 @@ export async function discover(o: Overrides): Promise<Discovered> {
 }
 
 export async function collect(sources: Source[], bundles: Map<string, ExportBundle>, c: Collector, onProgress: (source: Source, done: number) => void): Promise<void> {
-  const codexRecent = (await Promise.all(sources.filter((s) => s.tool === "codex").map((s) => recentCodexFiles(s.path, c.window.start)))).flat();
-  const codexKeep = await pickCodexCopies(codexRecent);
+  const owner = new Map<string, string>();
+  const codexRecent = (await Promise.all(sources.filter((s) => s.tool === "codex").map(async (s) => {
+    const files = await recentCodexFiles(s.path, c.window.start);
+    for (const f of files) owner.set(f, s.id);
+    return files;
+  }))).flat();
+  const codexCopies = await pickCodexCopies(codexRecent);
+  for (const s of sources) if (s.tool === "cursor") owner.set(s.path, s.id);
+  const mark = (paths: string[]) => {
+    for (const p of paths) {
+      const id = owner.get(p);
+      if (id) c.present.add(id);
+    }
+  };
   const claude = claudeReplies();
-  const cursorOwner = await pickCursorCopies(sources.filter((s) => s.tool === "cursor").map((s) => s.path));
+  const cursorCopies = await pickCursorCopies(sources.filter((s) => s.tool === "cursor").map((s) => s.path));
   for (const s of sources) {
     let done = 0;
     const tick = () => {
@@ -139,8 +151,8 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
       if (done % 100 === 0 || done === s.files) onProgress(s, done);
     };
     if (s.tool === "claude-code") await readClaudeCode(s, c, tick, claude);
-    else if (s.tool === "codex") await readCodex(s, c, tick, codexKeep);
-    else if (s.tool === "cursor") await readCursor(s, c, tick, cursorOwner);
+    else if (s.tool === "codex") await readCodex(s, c, tick, codexCopies, mark);
+    else if (s.tool === "cursor") await readCursor(s, c, tick, cursorCopies, mark);
     else {
       const b = bundles.get(s.id);
       if (b) readExport(s, b, c, tick);
