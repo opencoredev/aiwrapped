@@ -35,27 +35,32 @@ function totals(v: unknown): { input: number; output: number; cached: number | n
   return { input, output, cached: count(t?.cached_input_tokens) };
 }
 
-const MIRROR_MS = 60_000;
+const MIRROR_MS = 10_000;
 
-function unmirrored(events: { ts: number; text: string }[], items: { ts: number; text: string }[]): { ts: number; text: string }[] {
-  const byText = new Map<string, number[]>();
-  events.forEach((ev, e) => byText.set(ev.text.trim(), [...(byText.get(ev.text.trim()) ?? []), e]));
-  const pairs: { e: number; i: number; dt: number }[] = [];
-  items.forEach((item, i) => {
-    for (const e of byText.get(item.text.trim()) ?? []) {
-      const dt = Math.abs(events[e]!.ts - item.ts);
-      if (dt <= MIRROR_MS || !Number.isFinite(dt)) pairs.push({ e, i, dt: Number.isFinite(dt) ? dt : MIRROR_MS });
+type Turn = { kind: "event" | "item"; ts: number; text: string } | { kind: "boundary" };
+
+function prompts(seq: Turn[]): { ts: number; text: string }[] {
+  const out: { ts: number; text: string }[] = [];
+  let open: { kind: "event" | "item"; ts: number; text: string; paired: boolean }[] = [];
+  for (const t of seq) {
+    if (t.kind === "boundary") {
+      open = [];
+      continue;
     }
-  });
-  pairs.sort((a, b) => a.dt - b.dt || a.i - b.i || a.e - b.e);
-  const usedE = new Set<number>();
-  const usedI = new Set<number>();
-  for (const p of pairs) {
-    if (usedE.has(p.e) || usedI.has(p.i)) continue;
-    usedE.add(p.e);
-    usedI.add(p.i);
+    const text = t.text.trim();
+    const twin = Number.isFinite(t.ts) ? open.find((o) => !o.paired && o.kind !== t.kind && o.text === text && Number.isFinite(o.ts) && Math.abs(o.ts - t.ts) <= MIRROR_MS) : undefined;
+    if (twin) {
+      twin.paired = true;
+      if (t.kind === "event") {
+        const at = out.findIndex((p) => p.ts === twin.ts && p.text.trim() === text);
+        if (at >= 0) out[at] = { ts: t.ts, text: t.text };
+      }
+      continue;
+    }
+    open.push({ kind: t.kind, ts: t.ts, text, paired: false });
+    out.push({ ts: t.ts, text: t.text });
   }
-  return items.filter((_, i) => !usedI.has(i));
+  return out;
 }
 
 async function sessionId(file: string): Promise<string> {
@@ -108,8 +113,7 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
     let model = "gpt";
     let byAgent = false;
     let prev: Totals = { input: 0, cached: 0, output: 0 };
-    const events: { ts: number; text: string }[] = [];
-    const items: { ts: number; text: string }[] = [];
+    const seq: Turn[] = [];
     await forEachLine(file, (line) => {
       const o = obj(parseJson(line));
       const p = obj(o?.payload);
@@ -129,14 +133,13 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         if (p.type === "thread_settings_applied") model = str(obj(p.thread_settings)?.model) ?? model;
         if (p.type === "user_message") {
           const text = str(p.message) ?? "";
-          if (!isInjected(text)) events.push({ ts, text });
+          if (!isInjected(text)) seq.push({ kind: "event", ts, text });
         }
         if (p.type === "token_count") {
           const raw = totals(obj(p.info)?.total_token_usage);
           if (!raw) return;
-          if (raw.input < prev.input && raw.output < prev.output) prev = { input: 0, cached: 0, output: 0 };
+          if (raw.input < prev.input || raw.output < prev.output) prev = { input: 0, cached: 0, output: 0 };
           const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
-          if (now.input < prev.input || now.output < prev.output) return;
           const dIn = now.input - prev.input;
           const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
           c.addUsage(source, { ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
@@ -147,12 +150,14 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
       if (o.type !== "response_item") return;
       if (p.type === "message" && p.role === "user") {
         const text = contentText(p.content, "input_text");
-        if (text.trim()) items.push({ ts, text });
+        if (text.trim()) seq.push({ kind: "item", ts, text });
       }
       if (p.type === "message" && p.role === "assistant") {
+        seq.push({ kind: "boundary" });
         c.message(source, { ts, session, role: "assistant", byAgent, text: contentText(p.content, "output_text"), model, project: proj });
       }
       if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
+        seq.push({ kind: "boundary" });
         const name = str(p.name) ?? "local_shell";
         c.tool(source, ts, SHELL.has(name));
         const input = str(p.input) ?? str(p.arguments) ?? "";
@@ -164,6 +169,6 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         }
       }
     });
-    for (const u of [...events, ...unmirrored(events, items)]) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
+    for (const u of prompts(seq)) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
   });
 }

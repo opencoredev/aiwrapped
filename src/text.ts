@@ -49,7 +49,7 @@ export function countPatchLines(patch: string): { added: number; removed: number
 export const lineCount = (s: unknown): number => (typeof s === "string" && s.length > 0 ? s.split("\n").length - (s.endsWith("\n") ? 1 : 0) : 0);
 
 const SCRATCH = new Set(["scratch", "tmp", "temp", ".tmp", ".trash"]);
-const TEMP_ROOTS = [/^\/(private\/)?tmp\//, /^\/var\/tmp\//, /^\/(private\/)?var\/folders\//, /^[a-z]:\/users\/[^/]+\/appdata\/local\/temp\//, /^[a-z]:\/windows\/temp\//];
+const TEMP_ROOTS = [/^\/(private\/)?tmp\//, /^\/(private\/)?var\/tmp\//, /^\/(private\/)?var\/folders\//, /^[a-z]:\/users\/[^/]+\/appdata\/local\/temp\//, /^[a-z]:\/windows\/temp\//];
 
 const tempDirs = (): string[] =>
   [process.env.TMPDIR, process.env.TEMP, process.env.TMP, tmpdir()]

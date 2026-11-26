@@ -35,10 +35,7 @@ const safe = (s: string): unknown => {
   }
 };
 
-const measured = (b: Json | undefined): Json | undefined => {
-  const t = obj(b?.tokenCount);
-  return t && num(t.inputTokens) + num(t.outputTokens) > 0 ? t : undefined;
-};
+const counter = (b: Json, key: string): number => num(obj(b.tokenCount)?.[key]);
 
 function reconcile(inline: Json | undefined, row: Json): Json {
   if (!inline) return row;
@@ -48,7 +45,7 @@ function reconcile(inline: Json | undefined, row: Json): Json {
     ...inline,
     ...row,
     text: b.length >= a.length ? b : a,
-    tokenCount: measured(row) ?? measured(inline) ?? row.tokenCount ?? inline.tokenCount,
+    tokenCount: { inputTokens: counter(row, "inputTokens") || counter(inline, "inputTokens"), outputTokens: counter(row, "outputTokens") || counter(inline, "outputTokens") },
     modelInfo: str(obj(row.modelInfo)?.modelName) ? row.modelInfo : (inline.modelInfo ?? row.modelInfo),
     createdAt: Number.isFinite(time(row.createdAt)) ? row.createdAt : inline.createdAt,
     type: row.type === 1 || row.type === 2 ? row.type : inline.type,

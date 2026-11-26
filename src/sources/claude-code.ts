@@ -21,15 +21,25 @@ function userText(content: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-interface Reply { source: Source; ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: Set<string>; counts: TextCounts }
+interface Reply { source: Source; ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: Map<string, TextCounts> }
+
+export interface ClaudeReplies { replies: Map<string, Reply>; alias: Map<string, string> }
+
+export const claudeReplies = (): ClaudeReplies => ({ replies: new Map(), alias: new Map() });
+
+function absorb(into: Reply, from: Reply): void {
+  if (from.ts < into.ts) into.ts = from.ts;
+  if (from.source.id < into.source.id) into.source = from.source;
+  if (from.usage && (!into.usage || usageTotal(from.usage) > usageTotal(into.usage))) into.usage = from.usage;
+  for (const [k, v] of from.text) into.text.set(k, v);
+}
 
 const usageTotal = (u: Json) => num(u.input_tokens) + num(u.output_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
 
-export type ClaudeReplies = Map<string, Reply>;
-
 export async function readClaudeCode(source: Source, c: Collector, onFile: () => void, shared?: ClaudeReplies): Promise<void> {
   const files = await claudeCodeFiles(source.path);
-  const replies: ClaudeReplies = shared ?? new Map();
+  const state = shared ?? claudeReplies();
+  const { replies, alias } = state;
   await pool(files, 6, async (file) => {
     const s = await stat(file).catch(() => null);
     onFile();
@@ -56,23 +66,29 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       if (o.type !== "assistant") return;
       const model = str(msg.model);
       if (!model || model === "<synthetic>") return;
-      const id = str(msg.id) ?? uuid ?? file + ts;
-      const reply = replies.get(id) ?? { source, ts, session, byAgent: sidechain, model, project, usage: null, text: new Set<string>(), counts: analyze("", "assistant") };
-      if (ts < reply.ts) reply.ts = ts;
-      if (source.id < reply.source.id) reply.source = source;
-      const usage = obj(msg.usage);
-      if (usage && (!reply.usage || usageTotal(usage) >= usageTotal(reply.usage))) reply.usage = usage;
+      const idKey = str(msg.id) ? "id:" + str(msg.id) : null;
+      const uuidKey = uuid ? "uuid:" + uuid : null;
+      const id = idKey ?? (uuidKey ? alias.get(uuidKey) ?? uuidKey : "at:" + file + ":" + ts);
+      if (idKey && uuidKey) {
+        const prior = alias.get(uuidKey) ?? (replies.has(uuidKey) ? uuidKey : undefined);
+        alias.set(uuidKey, idKey);
+        const old = prior && prior !== idKey ? replies.get(prior) : undefined;
+        if (prior && old) {
+          replies.delete(prior);
+          const cur = replies.get(idKey);
+          if (cur) absorb(cur, old);
+          else replies.set(idKey, old);
+        }
+      }
+      const reply = replies.get(id) ?? { source, ts, session, byAgent: sidechain, model, project, usage: null, text: new Map<string, TextCounts>() };
+      absorb(reply, { source, ts, session, byAgent: sidechain, model, project, usage: obj(msg.usage) ?? null, text: new Map() });
       for (const b of arr(msg.content)) {
         const block = obj(b);
         if (!block) continue;
         if (block.type === "text") {
           const t = str(block.text) ?? "";
           const key = t.length + ":" + t.slice(0, 48) + t.slice(-16);
-          if (t && !reply.text.has(key)) {
-            reply.text.add(key);
-            const k = analyze(t, "assistant");
-            reply.counts = { ...reply.counts, words: reply.counts.words + k.words, absolutelyRight: reply.counts.absolutelyRight + k.absolutelyRight, apologies: reply.counts.apologies + k.apologies };
-          }
+          if (t && !reply.text.has(key)) reply.text.set(key, analyze(t, "assistant"));
         }
         if (block.type !== "tool_use") continue;
         const toolId = str(block.id);
@@ -92,13 +108,23 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       replies.set(id, reply);
     });
   });
-  if (!shared) flushClaudeReplies(replies, c);
+  if (!shared) flushClaudeReplies(state, c);
 }
 
-export function flushClaudeReplies(replies: ClaudeReplies, c: Collector): void {
-  for (const [id, r] of [...replies.entries()].sort((a, b) => a[1].ts - b[1].ts || a[0].localeCompare(b[0]))) {
+function sumCounts(all: TextCounts[]): TextCounts {
+  const out = analyze("", "assistant");
+  for (const k of all) {
+    out.words += k.words;
+    out.absolutelyRight += k.absolutelyRight;
+    out.apologies += k.apologies;
+  }
+  return out;
+}
+
+export function flushClaudeReplies(state: ClaudeReplies, c: Collector): void {
+  for (const [id, r] of [...state.replies.entries()].sort((a, b) => a[1].ts - b[1].ts || a[0].localeCompare(b[0]))) {
     if (!c.once("ccm:" + id)) continue;
-    c.message(r.source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: "", counts: r.counts, model: r.model, project: r.project });
+    c.message(r.source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: "", counts: sumCounts([...r.text.values()]), model: r.model, project: r.project });
     if (r.usage) c.addUsage(r.source, { ts: r.ts, model: r.model, input: num(r.usage.input_tokens), output: num(r.usage.output_tokens), cacheRead: num(r.usage.cache_read_input_tokens), cacheWrite: num(r.usage.cache_creation_input_tokens) });
   }
 }

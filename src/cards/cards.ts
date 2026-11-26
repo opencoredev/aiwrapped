@@ -112,7 +112,7 @@ function receipts(w: Wrapped): Frame {
     return [
       text(String(i + 1).padStart(2, "0") + "  " + label, { y, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
       text(value, { y: y + 345, size: fit(value, "display", CW, 320, -0.01), font: "display", fill: I, tracking: -0.01 }),
-      i < 2 ? hline(y + 390, I, 0.85) : "",
+      i < 2 ? hline(y + 390, I, 0.85) : w.cost > 0 ? text("ESTIMATE FROM LOCAL LOGS. NOT A BILL.", { y: y + 410, size: 32, font: "monoBold", fill: I, tracking: 0.02 }) : "",
     ].join("");
   });
   return { sheet: "signal", body: title("the receipts.", "signal") + (windowNote(w) ? text(windowNote(w), { y: 352, size: 26, font: "monoBold", fill: I, tracking: 0.04 }) : "") + body.join("") };
@@ -120,7 +120,7 @@ function receipts(w: Wrapped): Frame {
 
 export function logWindow(w: Wrapped): { from: number; partial: boolean } {
   const from = w.activeIndexes.length > 0 ? w.firstIndex : 0;
-  return { from, partial: from > 45 };
+  return { from, partial: from > 7 };
 }
 
 export function periodLabel(w: Wrapped): string {
@@ -138,8 +138,8 @@ function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: nu
   const { from, partial } = logWindow(w);
   const lab = labels ? 92 : 0;
   const pitchX = (width - lab) / 31;
-  const sorted = w.days.filter((n) => n > 0).sort((a, b) => a - b);
-  const hot = sorted[Math.floor((sorted.length - 1) * 0.75)] ?? Infinity;
+  const ranked = w.days.map((n, i) => [n, i] as const).filter(([n]) => n > 0).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  const hot = new Set(ranked.slice(0, Math.ceil(ranked.length / 4)).map(([, i]) => i));
   const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
   const out: string[] = [];
   for (let m = 0; m < 12; m++) {
@@ -150,10 +150,10 @@ function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: nu
       const idx = Math.round((Date.UTC(w.year, m, d) - Date.UTC(w.year, 0, 1)) / 86_400_000);
       const cx = x0 + lab + (d - 1) * pitchX + pitchX / 2;
       const n = w.days[idx] ?? 0;
-      if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - holeH / 2, pitchX * 0.6, holeH, n >= hot ? S : I, 'rx="3"'));
+      if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - holeH / 2, pitchX * 0.6, holeH, hot.has(idx) && n > 0 ? S : I, 'rx="3"'));
       else if (partial && idx < from) out.push('<line x1="' + (cx - pitchX * 0.28).toFixed(1) + '" y1="' + (cy + holeH * 0.32).toFixed(1) + '" x2="' + (cx + pitchX * 0.28).toFixed(1) + '" y2="' + (cy - holeH * 0.32).toFixed(1) + '" stroke="' + I + '" stroke-opacity="0.22" stroke-width="2"/>');
-      else if (labels) out.push(text(String(d % 10), { x: cx, y: cy + 8, size: 18, font: "mono", fill: I, anchor: "middle", opacity: idx > today ? 0.18 : 0.42 }));
-      else out.push(rect(cx - 1.5, cy - 1.5, 3, 3, I, 'fill-opacity="' + (idx > today ? 0.15 : 0.35) + '"'));
+      else if (idx > today) out.push(labels ? rect(cx - 6, cy - 6, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"') : rect(cx - 1.5, cy - 1.5, 3, 3, I, 'fill-opacity="0.15"'));
+      else out.push(labels ? circle(cx, cy, 5, I, 'fill-opacity="0.55"') : rect(cx - 1.5, cy - 1.5, 3, 3, I, 'fill-opacity="0.35"'));
     }
   }
   return out.join("");
@@ -173,15 +173,15 @@ function punched(w: Wrapped, today: number): Frame {
       hline(670, I, 0.85),
       monthGrid(w, M, 750, CW, 80, 50, true, today),
       hline(1680, I, 0.85),
-      rect(M, 1700, 12, 28, I, 'rx="2"'),
-      text("ACTIVE", { x: M + 26, y: 1724, size: 24, font: "mono", fill: I }),
-      rect(M + 150, 1700, 12, 28, S, 'rx="2"'),
-      text("BUSIEST 25% OF ACTIVE DAYS", { x: M + 176, y: 1724, size: 24, font: "mono", fill: I }),
-      text("7", { x: M + 6, y: 1764, size: 22, font: "mono", fill: I, anchor: "middle", opacity: 0.42 }),
-      text("NO ACTIVITY", { x: M + 26, y: 1764, size: 24, font: "mono", fill: I }),
-      text("7", { x: M + 256, y: 1764, size: 22, font: "mono", fill: I, anchor: "middle", opacity: 0.18 }),
-      text("NOT YET", { x: M + 276, y: 1764, size: 24, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 420) + '" y1="1766" x2="' + (M + 434) + '" y2="1742" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 448, y: 1764, size: 24, font: "mono", fill: I }) : "",
+      rect(M, 1696, 14, 32, I, 'rx="2"'),
+      text("ACTIVE", { x: M + 28, y: 1724, size: 30, font: "mono", fill: I }),
+      rect(M + 190, 1696, 14, 32, S, 'rx="2"'),
+      text("BUSIEST QUARTER OF DAYS", { x: M + 218, y: 1724, size: 30, font: "mono", fill: I }),
+      circle(M + 7, 1753, 5, I, 'fill-opacity="0.55"'),
+      text("NO ACTIVITY", { x: M + 28, y: 1764, size: 30, font: "mono", fill: I }),
+      rect(M + 290, 1747, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"'),
+      text("NOT YET", { x: M + 316, y: 1764, size: 30, font: "mono", fill: I }),
+      logWindow(w).partial ? '<line x1="' + (M + 486) + '" y1="1766" x2="' + (M + 500) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 514, y: 1764, size: 30, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }
@@ -202,7 +202,7 @@ function prompts(w: Wrapped): Frame {
     x += bw + 6;
   }
   const eq = [
-    "= " + comma(w.wordsTyped) + " WORDS TYPED",
+    "= " + comma(w.wordsTyped) + (w.prompts > 0 && w.wordsTyped / w.prompts > 80 ? " WORDS SENT, PASTES INCLUDED" : " WORDS TYPED"),
     "= " + (novels >= 1 ? novels.toFixed(novels >= 10 ? 0 : 1) + " NOVELS" : Math.max(1, Math.round(novels * 100)) + "% OF A NOVEL"),
     w.agentPrompts > 0 ? "+ " + big(w.agentPrompts) + " MORE SENT BY YOUR AGENTS" : "",
   ].filter(Boolean);
@@ -215,7 +215,7 @@ function prompts(w: Wrapped): Frame {
       lines(eq, { y: 1000, size: 38, font: "mono", fill: P, lineHeight: 62, tracking: 0.02 }),
       books.join(""),
       hline(1702, P, 0.85),
-      text("EACH SPINE = " + comma(unit) + " WORDS" + (count < Math.round(w.wordsTyped / unit) ? " · SHELF SHOWS " + count + " OF " + comma(Math.round(w.wordsTyped / unit)) : ""), { x: W - M, y: 1740, size: 22, font: "mono", fill: P, anchor: "end", opacity: 0.7 }),
+      text("EACH SPINE = " + comma(unit) + " WORDS" + (count < Math.round(w.wordsTyped / unit) ? " · SHELF SHOWS " + count + " OF " + comma(Math.round(w.wordsTyped / unit)) : ""), { x: W - M, y: 1748, size: Math.min(30, fit("EACH SPINE = " + comma(unit) + " WORDS · SHELF SHOWS 38 OF 9,999", "mono", CW, 30)), font: "mono", fill: P, anchor: "end", opacity: 0.8 }),
     ].join(""),
   };
 }
@@ -245,7 +245,7 @@ function dial(w: Wrapped): Frame {
       out.join(""),
       text(peak, { x: cx, y: cy + 36, size: fit(peak, "display", 190, 120), font: "display", fill: S, anchor: "middle" }),
       lines(wrap(line, "serif", 76, CW), { y: 1520, size: 76, font: "serif", fill: I, lineHeight: 84 }),
-      text(w.weekendPct + "% ON WEEKENDS · " + w.lateNightPct + "% AFTER MIDNIGHT", { y: 1720, size: 28, font: "mono", fill: I, tracking: 0.04 }),
+      text(w.weekendPct + "% ON WEEKENDS · " + (w.lateNightPct >= 10 ? "PEAK " + peak : w.lateNightPct + "% AFTER MIDNIGHT"), { y: 1720, size: 28, font: "mono", fill: I, tracking: 0.04 }),
     ].join(""),
   };
 }
@@ -274,7 +274,7 @@ function tools(w: Wrapped): Frame {
   const extra = w.sources.length <= 3 && ratio >= 2
     ? hline(bottomY, P, 0.4) + text(ratio + "×", { y: bottomY + 300, size: 300, font: "display", fill: S }) + lines(wrap("replies from your ai for every prompt you sent.", "serif", 64, CW - measure(ratio + "×", "display", 300) - 40), { x: M + measure(ratio + "×", "display", 300) + 40, y: bottomY + 150, size: 64, font: "serif", fill: P, lineHeight: 72 })
     : "";
-  return { sheet: "ink", body: title("where it happened", "ink") + text(head, { y: 500, size: fit(head, "display", CW, 170), font: "display", fill: P }) + text("SHARE OF ALL MESSAGES, YOUR PROMPTS + AI REPLIES", { y: 580, size: 24, font: "mono", fill: P, opacity: 0.7, tracking: 0.04 }) + rows.join("") + extra };
+  return { sheet: "ink", body: title("where it happened", "ink") + text(head, { y: 500, size: fit(head, "display", CW, 170), font: "display", fill: P }) + text("SHARE OF ALL MESSAGES, PROMPTS + REPLIES", { y: 584, size: 30, font: "mono", fill: P, opacity: 0.8, tracking: 0.02 }) + rows.join("") + extra };
 }
 
 function models(w: Wrapped): Frame {
@@ -448,7 +448,7 @@ function spec(w: Wrapped, today: number): Frame {
     ["DAYS WITH AI", comma(w.activeDays)],
     ["PROMPTS", big(w.prompts)],
     [w.tokens.total > 0 ? "TOKENS" : "WORDS TYPED", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.wordsTyped)],
-    [w.cost > 0 ? "AT API PRICES" : "REPLIES", w.cost > 0 ? money(w.cost) : big(w.replies)],
+    [w.cost > 0 ? "AT API PRICES, EST." : "REPLIES", w.cost > 0 ? money(w.cost) : big(w.replies)],
     ["TOP MODEL", upper(w.models[0]?.label ?? "-")],
     ["TOP TOOL", upper(w.sources[0]?.label ?? "-")],
     ["PEAK HOUR", upper(hourLabel(w.peakHour))],
@@ -551,7 +551,7 @@ export function buildCards(w: Wrapped, o: CardOptions): Card[] {
   const plan: [string, string, () => Frame, boolean][] = [
     ["cover", "your year with ai", () => cover(w), true],
     ["receipts", "the receipts", () => receipts(w), true],
-    ["punched", "your year, punched", () => punched(w, o.today), w.activeDays > 0],
+    ["punched", logWindow(w).partial ? "your logged days" : "your year, punched", () => punched(w, o.today), w.activeDays > 0],
     ["prompts", "prompts you sent", () => prompts(w), w.prompts > 0],
     ["peak-hour", "your peak hour", () => dial(w), w.prompts >= 10],
     ["tools", "where it happened", () => tools(w), w.sources.length > 0],

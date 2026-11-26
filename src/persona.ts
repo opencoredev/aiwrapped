@@ -38,7 +38,7 @@ export function pickRoasts(w: Base): Roast[] {
   };
   const v = w.vibes;
   add(v.absolutelyRight / 20, compact(v.absolutelyRight) + "×", 'your ai told you "you\'re absolutely right." you were not.');
-  add(v.broken / 15, compact(v.broken) + "×", 'you typed some version of "still not working."');
+  add(v.broken / 15, compact(v.broken) + "×", 'you told your ai some version of "still not working."');
   add(v.swears / 25, compact(v.swears) + "×", "you swore at a computer. it did not care.");
   add(v.caps / 10, compact(v.caps) + "×", "you yelled at it in all caps.");
   add(w.lateNightPct / 15, w.lateNightPct + "%", "of your prompts came after midnight. go to bed.");
@@ -48,7 +48,7 @@ export function pickRoasts(w: Base): Roast[] {
   else if (w.prompts > 200) add(w.prompts / Math.max(1, v.please) / 80, compact(v.please), "pleases in " + compact(w.prompts) + " prompts. noted.");
   add(w.prompts > 0 ? w.agentPrompts / w.prompts : 0, compact(w.agentPrompts), "messages your agents sent each other. you're middle management now.");
   add(w.busiestDay.count / 250, compact(w.busiestDay.count), "prompts on " + dayLabel(w.year, w.busiestDay.index) + ". what happened.");
-  add(w.longestStreak.days / 30, w.longestStreak.days + " days", "in a row. touch grass.");
+  if (w.longestStreak.days >= 7) add(w.longestStreak.days / 30, w.longestStreak.days + " days", "in a row. touch grass.");
   add(w.code.removed > 0 ? w.code.removed / Math.max(1, w.code.added) / 0.6 : 0, compact(w.code.removed), "lines your agents deleted. some of them were yours.");
   return r.sort((a, b) => b.score - a.score || a.line.localeCompare(b.line)).slice(0, 3).map(({ stat, line }) => ({ stat, line }));
 }

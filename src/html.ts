@@ -55,7 +55,7 @@ export function viewer(w: Wrapped, slides: Slide[]): string {
 html, body { height: 100%; background: var(--ink); color: var(--paper); font: 500 14px/1.4 ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace; }
 body { display: grid; place-items: center; overflow: hidden; }
 .stage { position: relative; height: min(100dvh - 120px, (100vw - 32px) * 16 / 9); aspect-ratio: 9 / 16; }
-.stage img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transform: scale(.985); transition: opacity .28s cubic-bezier(.2,.7,.2,1), transform .28s cubic-bezier(.2,.7,.2,1); border-radius: 6px; user-select: none; -webkit-user-drag: none; }
+.stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transform: scale(.985); transition: opacity .28s cubic-bezier(.2,.7,.2,1), transform .28s cubic-bezier(.2,.7,.2,1); border-radius: 6px; user-select: none; -webkit-user-drag: none; }
 .stage img.on { opacity: 1; transform: none; }
 .bars { position: absolute; top: -22px; left: 0; right: 0; display: flex; gap: 4px; }
 .bars i { flex: 1; height: 3px; background: color-mix(in srgb, var(--paper) 22%, transparent); }

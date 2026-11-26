@@ -302,6 +302,62 @@ describe("third review", () => {
   });
 });
 
+describe("fourth review", () => {
+  const src = (id: string, tool: Source["tool"], path: string): Source => ({ id, tool, account: "x", path, files: 0, lastActive: null });
+  const codexDir = (name: string, rows: unknown[]) => {
+    const d = join(root, name, "sessions", "2026", "10", "06");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "rollout-" + name + ".jsonl"), jsonl([{ timestamp: "2026-10-06T10:00:00Z", type: "session_meta", payload: { id: name } }, ...rows]));
+    return join(root, name);
+  };
+  const ev = (ts: string | null, text = "continue") => ({ ...(ts ? { timestamp: ts } : {}), type: "event_msg", payload: { type: "user_message", message: text } });
+  const item = (ts: string, text = "continue") => ({ timestamp: ts, type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
+  const reply = (ts: string) => ({ timestamp: ts, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] } });
+  const userPrompts = async (dir: string) => {
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", dir), c, () => {});
+    return c.messages.filter((m) => m.role === "user").length;
+  };
+  it("merges a claude reply whose message id appears on only one copy", async () => {
+    const row = (output: number, id?: string) => ({ type: "assistant", uuid: "same", sessionId: "alias", timestamp: "2026-10-07T12:00:00Z", message: { ...(id ? { id } : {}), model: "claude-opus-4-5", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 0, output_tokens: output } } });
+    writeClaude(join(root, "cc-alias-a"), "alias", [row(1)]);
+    writeClaude(join(root, "cc-alias-b"), "alias", [row(1000, "m-alias")]);
+    const c = new Collector(window);
+    await collect([src("claude-code", "claude-code", join(root, "cc-alias-a")), src("claude-code-2", "claude-code", join(root, "cc-alias-b"))], new Map(), c, () => {});
+    expect(c.usage.map((u) => u.output)).toEqual([1000]);
+    expect(c.messages.filter((m) => m.role === "assistant")).toHaveLength(1);
+  });
+  it("keeps two nearby codex turns with the same text", async () => {
+    expect(await userPrompts(codexDir("cx-turns", [ev("2026-10-06T10:00:01Z"), reply("2026-10-06T10:00:20Z"), item("2026-10-06T10:00:46Z"), reply("2026-10-06T10:01:00Z")]))).toBe(2);
+  });
+  it("still pairs a codex prompt with its own mirror", async () => {
+    expect(await userPrompts(codexDir("cx-pair", [item("2026-10-06T10:00:01Z"), ev("2026-10-06T10:00:01Z"), reply("2026-10-06T10:00:20Z")]))).toBe(1);
+  });
+  it("keeps a dated codex item when its event has no timestamp", async () => {
+    expect(await userPrompts(codexDir("cx-nots", [ev(null), item("2026-10-06T10:00:01Z")]))).toBe(1);
+  });
+  it("starts a new codex epoch when only one counter falls", async () => {
+    const tc = (t: Record<string, number>, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: t } } });
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-flat", [tc({ input_tokens: 1000, cached_input_tokens: 100, output_tokens: 0 }, "2026-10-06T10:00:01Z"), tc({ input_tokens: 200, output_tokens: 0 }, "2026-10-06T10:00:02Z")])), c, () => {});
+    expect(c.usage.reduce((a, u) => a + u.input + u.cacheRead, 0)).toBe(1200);
+  });
+  it("keeps cursor counters a partial row leaves out", async () => {
+    const dir = join(root, "cursor-partial");
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, "state.vscdb"));
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    const put = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)");
+    put.run("composerData:p1", JSON.stringify({ composerId: "p1", createdAt: Date.parse("2026-10-05T16:00:00Z"), conversation: [{ bubbleId: "b1", type: 2, text: "answer", tokenCount: { inputTokens: 3000, outputTokens: 500 } }], fullConversationHeadersOnly: [{ bubbleId: "b1", type: 2 }] }));
+    put.run("bubbleId:p1:b1", JSON.stringify({ type: 2, text: "answer", tokenCount: { outputTokens: 500 } }));
+    db.close();
+    const c = new Collector(window);
+    await readCursor(src("cursor", "cursor", join(dir, "state.vscdb")), c, () => {});
+    expect(c.usage.map((u) => u.input + u.output)).toEqual([3500]);
+  });
+  it("hides the macos /private/var/tmp alias", () => expect(projectName("/private/var/tmp/actually-scratch")).toBeNull());
+});
+
 describe("stats and cards", () => {
   it("is deterministic", async () => {
     const a = (await run()).w;

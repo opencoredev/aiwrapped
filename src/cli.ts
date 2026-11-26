@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -66,7 +66,6 @@ function openPath(p: string): void {
 
 const MANIFEST = ".aiwrapped-files.json";
 const FORMAT = "aiwrapped/1";
-const FIXED_FILES = ["share.txt", "wrapped.json", "index.html"];
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
@@ -80,6 +79,7 @@ function isWrapped(v: unknown): v is Wrapped {
   const daysInYear = v.daysInYear;
   return (
     v.format === FORMAT &&
+    isNum(v.renderedAt) && isObj(v.options) && typeof v.options.roast === "boolean" && typeof v.options.hideProjects === "boolean" &&
     Number.isInteger(v.year) &&
     typeof v.timeZone === "string" &&
     (v.name === null || typeof v.name === "string") &&
@@ -101,29 +101,61 @@ function isWrapped(v: unknown): v is Wrapped {
   );
 }
 
+const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+function consistent(w: Wrapped): boolean {
+  const idx = w.activeIndexes;
+  const active = new Set(idx);
+  const t = w.tokens;
+  return (
+    idx.every((i, k) => k === 0 || i > idx[k - 1]!) &&
+    w.activeDays === idx.length &&
+    w.days.every((n, i) => Number.isInteger(n) && (n === 0 || active.has(i))) &&
+    [w.days, w.hours, w.weekdays, w.months].every((xs) => total(xs) === w.prompts) &&
+    (idx.length === 0 || (w.firstIndex === idx[0] && w.lastIndex === idx[idx.length - 1])) &&
+    t.total === t.input + t.output + t.cacheRead + t.cacheWrite &&
+    new Set(w.sessionKeys).size === w.sessionKeys.length
+  );
+}
+
 function asWrapped(v: unknown, file: string): Wrapped {
-  if (!isWrapped(v)) throw new Error(file + " isn't a wrapped.json from this version of aiwrapped. make it again with `npx aiwrapped`.");
+  if (!isWrapped(v) || !consistent(v)) throw new Error(file + " isn't a wrapped.json from this version of aiwrapped. make it again with `npx aiwrapped`.");
   return v;
 }
 
-async function previousFiles(out: string): Promise<string[]> {
-  try {
-    const v: unknown = JSON.parse(await readFile(join(out, MANIFEST), "utf8"));
-    return Array.isArray(v) ? v.filter((f): f is string => typeof f === "string" && (/^\d\d-[\w-]+\.png$/.test(f) || FIXED_FILES.includes(f))) : [];
-  } catch {
-    return [];
-  }
+const MANIFEST_FORMAT = "aiwrapped-files/1";
+const OWNED_NAME = /^(\d\d-[\w-]+\.png|share\.txt|wrapped\.json|index\.html)$/;
+const digest = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
+
+async function regularFile(path: string): Promise<Buffer | null | "foreign"> {
+  const s = await lstat(path).catch(() => null);
+  if (!s) return null;
+  if (s.isSymbolicLink() || !s.isFile()) return "foreign";
+  return readFile(path);
 }
 
-async function claimOutput(out: string, files: string[]): Promise<string[]> {
-  const owned = await previousFiles(out);
-  const foreign: string[] = [];
-  for (const f of [...files, MANIFEST]) {
-    const s = await lstat(join(out, f)).catch(() => null);
-    if (!s) continue;
-    if (s.isSymbolicLink() || !s.isFile() || (f !== MANIFEST && !owned.includes(f))) foreign.push(f);
+async function claimOutput(out: string, files: string[]): Promise<Map<string, string>> {
+  const refuse = (what: string) => new Error(out + " already has " + what + ". pick an empty folder with --out.");
+  const raw = await regularFile(join(out, MANIFEST));
+  if (raw === "foreign") throw refuse("a " + MANIFEST + " aiwrapped didn't make");
+  const owned = new Map<string, string>();
+  if (raw !== null) {
+    let v: unknown;
+    try {
+      v = JSON.parse(raw.toString("utf8"));
+    } catch {
+      throw refuse("a " + MANIFEST + " aiwrapped can't read");
+    }
+    if (!isObj(v) || v.format !== MANIFEST_FORMAT || !isObj(v.files)) throw refuse("a " + MANIFEST + " from another version of aiwrapped");
+    for (const [name, hash] of Object.entries(v.files)) if (OWNED_NAME.test(name) && typeof hash === "string") owned.set(name, hash);
   }
-  if (foreign.length > 0) throw new Error(out + " already has files aiwrapped didn't make (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + "). pick an empty folder with --out.");
+  const foreign: string[] = [];
+  for (const f of new Set([...files, ...owned.keys()])) {
+    const cur = await regularFile(join(out, f));
+    if (cur === null) continue;
+    if (cur === "foreign" || owned.get(f) !== digest(cur)) foreign.push(f);
+  }
+  if (foreign.length > 0) throw refuse("files aiwrapped didn't make, or that changed since (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + ")");
   return owned;
 }
 
@@ -151,20 +183,18 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
   const squares = [totalCard(w), o.roast ? roastSquare(w) : null]
     .filter((s) => s !== null)
     .map((s) => ({ file: "00-" + s.slug + ".png", title: s.title, png: toPng(s.svg) }));
-  const fresh = [...squares, ...slides].map((x) => x.file);
-  const owned = await claimOutput(out, [...fresh, ...FIXED_FILES]);
-  for (const s of [...squares, ...slides]) await writeAtomic(join(out, s.file), s.png);
-  const post = shareText(w);
-  await writeAtomic(join(out, "share.txt"), post);
-  await writeAtomic(join(out, "wrapped.json"), JSON.stringify({ format: FORMAT, ...w, renderedAt: o.now, options: { roast: o.roast, hideProjects: o.hideProjects } }, null, 2));
   const html = join(out, "index.html");
-  await writeAtomic(html, viewer(w, [...slides, ...squares]));
-  await writeAtomic(join(out, MANIFEST), JSON.stringify([...fresh, ...FIXED_FILES]));
-  for (const old of owned) {
-    if (fresh.includes(old) || FIXED_FILES.includes(old)) continue;
-    const s = await lstat(join(out, old)).catch(() => null);
-    if (s?.isFile()) await rm(join(out, old), { force: true });
-  }
+  const post = shareText(w);
+  const outputs: [string, string | Uint8Array][] = [
+    ...[...squares, ...slides].map((s): [string, Uint8Array] => [s.file, s.png]),
+    ["share.txt", post],
+    ["wrapped.json", JSON.stringify({ format: FORMAT, ...w, renderedAt: o.now, options: { roast: o.roast, hideProjects: o.hideProjects } }, null, 2)],
+    ["index.html", viewer(w, [...slides, ...squares])],
+  ];
+  const owned = await claimOutput(out, outputs.map(([f]) => f));
+  for (const [f, data] of outputs) await writeAtomic(join(out, f), data);
+  await writeAtomic(join(out, MANIFEST), JSON.stringify({ format: MANIFEST_FORMAT, files: Object.fromEntries(outputs.map(([f, data]) => [f, digest(data)])) }));
+  for (const old of owned.keys()) if (!outputs.some(([f]) => f === old)) await rm(join(out, old), { force: true });
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);
   log();
