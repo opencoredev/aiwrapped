@@ -35,6 +35,7 @@ options
   --claude-dir <dir>    extra Claude Code config dir (CLAUDE_CONFIG_DIR); repeatable
   --codex-dir <dir>     extra Codex home (CODEX_HOME); repeatable
   --cursor-db <file>    extra Cursor state.vscdb; repeatable
+  --include <dir>       a copy of another machine's home folder (its .claude, .codex and Cursor data); repeatable
   --year <yyyy>         default: this year
   --tz <zone>           default: this machine's time zone
   --name <name>         printed on the cards
@@ -258,8 +259,6 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
   } finally {
     rmSync(lock, { force: true });
     locked = false;
-    process.off("SIGINT", release);
-    process.off("SIGTERM", release);
   }
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);
@@ -281,6 +280,7 @@ async function main(): Promise<void> {
       "claude-dir": { type: "string", multiple: true },
       "codex-dir": { type: "string", multiple: true },
       "cursor-db": { type: "string", multiple: true },
+      include: { type: "string", multiple: true },
       year: { type: "string" },
       tz: { type: "string" },
       name: { type: "string" },
@@ -342,7 +342,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const found = await discover({ claudeDirs: values["claude-dir"] ?? [], codexDirs: values["codex-dir"] ?? [], cursorDbs: values["cursor-db"] ?? [], imports: values.import ?? [] });
+  const found = await discover({ claudeDirs: values["claude-dir"] ?? [], codexDirs: values["codex-dir"] ?? [], cursorDbs: values["cursor-db"] ?? [], imports: values.import ?? [], homes: values.include ?? [] });
   for (const warning of found.warnings) log(dim(warning));
   if (cmd === "scan") {
     if (values.json) return void console.log(JSON.stringify(found.sources.map(({ id, tool, account, path, files, lastActive }) => ({ id, tool, account: maskAccount(account), path, sessions: files, lastActive: lastActive ? new Date(lastActive).toISOString() : null })), null, 2));

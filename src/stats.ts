@@ -100,6 +100,12 @@ export function sourceLabels(sources: { id: string; tool: ToolKind }[]): Map<str
   return out;
 }
 
+function countAccounts(list: { tool: ToolKind; account: string }[]): number {
+  const known = new Set(list.filter((s) => s.account.includes("@")).map((s) => s.tool + "\0" + s.account.toLowerCase()));
+  const unknown = new Set(list.filter((s) => !s.account.includes("@")).map((s) => s.tool));
+  return known.size + unknown.size;
+}
+
 const top = <K>(m: Map<K, number>): [K, number][] => [...m.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
 const inc = <K>(m: Map<K, number>, k: K, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
 
@@ -240,7 +246,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     timeZone: opts.timeZone,
     sources: sourceStats,
     toolCount: new Set(sourceStats.map((s) => s.tool)).size,
-    accountCount: sourceStats.length,
+    accountCount: countAccounts(sourceStats.map((s) => ({ tool: s.tool, account: sources.find((x) => x.id === s.id)?.account ?? "" }))),
     prompts,
     agentPrompts,
     replies,

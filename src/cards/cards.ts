@@ -143,15 +143,17 @@ function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: nu
   const hot = new Set(ranked.slice(0, Math.ceil(ranked.length / 4)).map(([, i]) => i));
   const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
   const out: string[] = [];
-  for (let m = 0; m < 12; m++) {
-    const cy = y0 + m * pitchY;
+  const first = partial ? new Date(Date.UTC(w.year, 0, 1 + from)).getUTCMonth() : 0;
+  const k = Math.min(2.2, 12 / (12 - first));
+  for (let m = first; m < 12; m++) {
+    const cy = y0 + (m - first) * pitchY * k;
     if (labels) out.push(text(months[m]!, { x: x0, y: cy + 10, size: 26, font: "monoBold", fill: I }));
     const len = new Date(Date.UTC(w.year, m + 1, 0)).getUTCDate();
     for (let d = 1; d <= len; d++) {
       const idx = Math.round((Date.UTC(w.year, m, d) - Date.UTC(w.year, 0, 1)) / 86_400_000);
       const cx = x0 + lab + (d - 1) * pitchX + pitchX / 2;
       const n = w.days[idx] ?? 0;
-      if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - holeH / 2, pitchX * 0.6, holeH, hot.has(idx) && n > 0 ? S : I, 'rx="3"'));
+      if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - (holeH * Math.min(k, 1.3)) / 2, pitchX * 0.6, holeH * Math.min(k, 1.3), hot.has(idx) && n > 0 ? S : I, 'rx="3"'));
       else if (partial && idx < from) out.push('<line x1="' + (cx - pitchX * 0.28).toFixed(1) + '" y1="' + (cy + holeH * 0.32).toFixed(1) + '" x2="' + (cx + pitchX * 0.28).toFixed(1) + '" y2="' + (cy - holeH * 0.32).toFixed(1) + '" stroke="' + I + '" stroke-opacity="0.22" stroke-width="2"/>');
       else if (idx > today) out.push(labels ? rect(cx - 6, cy - 6, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"') : rect(cx - 4, cy - 4, 8, 8, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'));
       else out.push(circle(cx, cy, labels ? 5 : 3, I, 'fill-opacity="0.55"'));
@@ -182,7 +184,7 @@ function punched(w: Wrapped, today: number): Frame {
       text("NO ACTIVITY", { x: M + 28, y: 1764, size: 30, font: "mono", fill: I }),
       rect(M + 290, 1747, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"'),
       text("NOT YET", { x: M + 316, y: 1764, size: 30, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 486) + '" y1="1766" x2="' + (M + 500) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 514, y: 1764, size: 30, font: "mono", fill: I }) : "",
+      logWindow(w).partial ? '<line x1="' + (M + 486) + '" y1="1766" x2="' + (M + 500) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("BEFORE YOUR LOGS", { x: M + 514, y: 1764, size: 30, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }
@@ -488,7 +490,7 @@ function spec(w: Wrapped, today: number): Frame {
       text("NO ACTIVITY", { x: M + 22, y: 1775, size: 26, font: "mono", fill: I }),
       rect(M + 245, 1761, 10, 10, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'),
       text("NOT YET", { x: M + 265, y: 1775, size: 26, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 410) + '" y1="1777" x2="' + (M + 422) + '" y2="1755" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("NO LOGS", { x: M + 434, y: 1775, size: 26, font: "mono", fill: I }) : "",
+      logWindow(w).partial ? '<line x1="' + (M + 410) + '" y1="1777" x2="' + (M + 422) + '" y2="1755" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("BEFORE YOUR LOGS", { x: M + 434, y: 1775, size: 26, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }

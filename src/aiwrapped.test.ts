@@ -109,7 +109,7 @@ afterAll(() => {
 });
 
 async function run(ids?: string[]) {
-  const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [join(root, "chatgpt.zip"), join(root, "claude-export")] });
+  const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [join(root, "chatgpt.zip"), join(root, "claude-export")], homes: [] });
   const sources = ids ? found.sources.filter((s) => ids.includes(s.id)) : found.sources;
   const c = new Collector(window);
   await collect(sources, found.bundles, c, () => {});
@@ -233,7 +233,7 @@ describe("second review", () => {
       mkdirSync(d, { recursive: true });
       writeFileSync(join(d, "rollout-x.jsonl"), jsonl(rows(extra)));
     }
-    const found = await discover({ claudeDirs: [], codexDirs: [join(root, "codex-a"), join(root, "codex-b")], cursorDbs: [], imports: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: [join(root, "codex-a"), join(root, "codex-b")], cursorDbs: [], imports: [], homes: [] });
     const sources = found.sources.filter((s) => s.path.includes("codex-"));
     const c = new Collector(window);
     await collect(sources, found.bundles, c, () => {});
@@ -400,6 +400,27 @@ describe("fourth review", () => {
     await collect(sources, new Map(), c, () => {});
     const w = computeStats(c, sources, { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") });
     expect([w.sessions, w.sessionKeys.length, new Set(w.sessionKeys).size]).toEqual([1, 1, 1]);
+  });
+});
+
+describe("other machines", () => {
+  it("reads a copied home folder and counts one account once across machines", async () => {
+    const other = join(root, "box-b");
+    const row = (uuid: string, ts: string) => ({ type: "user", uuid, sessionId: "box-" + uuid, cwd: "/home/leo/code/app", timestamp: ts, message: { role: "user", content: "ship it" } });
+    writeClaude(join(other, ".claude"), "box-1", [row("b1", "2026-07-04T15:00:00Z")]);
+    writeClaude(join(other, ".claude-two"), "box-2", [row("b2", "2026-07-05T15:00:00Z")]);
+    writeFileSync(join(other, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@work.dev" } }));
+    writeFileSync(join(other, ".claude-two", ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@work.dev" } }));
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [other] });
+    const mine = found.sources.filter((s) => s.path.startsWith(other));
+    expect(mine.map((s) => s.account)).toEqual(["me@work.dev", "me@work.dev"]);
+    const c = new Collector(window);
+    await collect(mine, found.bundles, c, () => {});
+    const w = computeStats(c, mine, { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") });
+    expect([w.prompts, w.months[6], w.accountCount]).toEqual([2, 2, 1]);
+    writeFileSync(join(other, ".claude-two", ".claude.json"), JSON.stringify({ theme: "dark" }));
+    expect((await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [other] })).sources.filter((s) => s.path.startsWith(other)).map((s) => s.account)).toEqual(["me@work.dev", join(other, ".claude-two")]);
+    await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [join(root, "missing-box")] })).rejects.toThrow(/no folder/);
   });
 });
 

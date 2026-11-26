@@ -41,9 +41,20 @@ npx aiwrapped merge laptop/wrapped.json desktop/wrapped.json --open
 
 Add extra locations with `--claude-dir`, `--codex-dir`, `--cursor-db` and `--import`, each repeatable.
 
+### Several machines
+
+Copy each other machine's history into a folder that mirrors its home (`.claude*`, `.codex*`, Cursor's `state.vscdb` under `Library/Application Support` or `.config`), then pass each folder with `--include`:
+
+```bash
+rsync -a --include='*/' --include='*.jsonl' --include='.claude.json' --exclude='*' other-box:~/.claude other-box:~/.codex ./other-box/
+npx aiwrapped --include ./other-box
+```
+
+Everything is read in one pass, so a session copied to two machines counts once. Don't copy `auth.json` or credentials; aiwrapped doesn't need them. `npx aiwrapped merge` still joins `wrapped.json` files made on each machine.
+
 ## The cards
 
-Cover, the receipts (days, tokens, compute at API list prices), your year as a punch card, prompts and words typed, peak hour, tool and account split, top models, lines of code your agents wrote, the vibe check, top projects, your classification, an optional roast, and a one-sheet summary.
+Cover, the receipts (days, tokens, cost at API list prices), your year as a punch card, prompts and words typed, peak hour, tool and account split, top models, lines of code your agents wrote, the vibe check, top projects, your classification, an optional roast, and a one-sheet summary.
 
 `--hide-projects` keeps project names off the cards. `--roast` adds the incident report.
 

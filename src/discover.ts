@@ -9,7 +9,7 @@ import { probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
 import type { Source, ToolKind } from "./types.js";
 
-export interface Overrides { claudeDirs: string[]; codexDirs: string[]; cursorDbs: string[]; imports: string[] }
+export interface Overrides { claudeDirs: string[]; codexDirs: string[]; cursorDbs: string[]; imports: string[]; homes: string[] }
 
 const tilde = (p: string): string => {
   const h = homedir();
@@ -24,11 +24,9 @@ async function jsonFile(p: string): Promise<Record<string, unknown> | undefined>
   }
 }
 
-async function homeDirs(re: RegExp, marker: string[]): Promise<string[]> {
-  const h = homedir();
-  const names = await readdir(h).catch(() => [] as string[]);
+async function homeDirs(roots: string[], re: RegExp, marker: string[]): Promise<string[]> {
   const out: string[] = [];
-  for (const n of names.filter((x) => re.test(x)).sort()) {
+  for (const h of roots) for (const n of (await readdir(h).catch(() => [] as string[])).filter((x) => re.test(x)).sort()) {
     const p = join(h, n);
     for (const m of marker) if (await exists(join(p, m))) {
       out.push(p);
@@ -38,10 +36,11 @@ async function homeDirs(re: RegExp, marker: string[]): Promise<string[]> {
   return out;
 }
 
-async function claudeAccount(dir: string): Promise<string> {
+async function claudeAccount(dir: string, roots: string[]): Promise<string> {
   const inside = await jsonFile(join(dir, ".claude.json"));
-  const outside = resolve(dir) === join(homedir(), ".claude") ? await jsonFile(join(homedir(), ".claude.json")) : undefined;
-  return str(obj((inside ?? outside)?.oauthAccount)?.emailAddress) ?? tilde(dir);
+  const root = roots.find((r) => resolve(dir) === join(r, ".claude"));
+  const outside = root ? await jsonFile(join(root, ".claude.json")) : undefined;
+  return str(obj(inside?.oauthAccount)?.emailAddress) ?? str(obj(outside?.oauthAccount)?.emailAddress) ?? tilde(dir);
 }
 
 async function codexAccount(dir: string): Promise<string> {
@@ -56,14 +55,16 @@ async function codexAccount(dir: string): Promise<string> {
   return tilde(dir);
 }
 
-function cursorDbCandidates(): string[] {
+function cursorDbCandidates(homes: string[]): string[] {
   const h = homedir();
-  const roots =
+  const roots = [
     platform() === "darwin"
-      ? [join(h, "Library", "Application Support")]
+      ? join(h, "Library", "Application Support")
       : platform() === "win32"
-        ? [process.env.APPDATA ?? join(h, "AppData", "Roaming")]
-        : [process.env.XDG_CONFIG_HOME ?? join(h, ".config")];
+        ? (process.env.APPDATA ?? join(h, "AppData", "Roaming"))
+        : (process.env.XDG_CONFIG_HOME ?? join(h, ".config")),
+    ...homes.flatMap((x) => [join(x, "Library", "Application Support"), join(x, "AppData", "Roaming"), join(x, ".config")]),
+  ];
   return roots.flatMap((r) => ["Cursor", "Cursor Nightly"].map((app) => join(r, app, "User", "globalStorage", "state.vscdb")));
 }
 
@@ -82,20 +83,23 @@ export async function discover(o: Overrides): Promise<Discovered> {
     return n === 1 ? tool : tool + "-" + n;
   };
 
-  const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(/^\.claude([-_.][\w.-]+)?$/, ["projects"])), ...o.claudeDirs]);
+  const homes = uniq(o.homes);
+  for (const h of homes) if (!(await exists(h))) throw new Error("no folder at " + h);
+  const roots = uniq([homedir(), ...homes]);
+  const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(roots, /^\.claude([-_.][\w.-]+)?$/, ["projects"])), ...o.claudeDirs]);
   for (const dir of claude) {
     const files = await claudeCodeFiles(dir);
     if (files.length === 0) continue;
-    sources.push({ id: nextId("claude-code"), tool: "claude-code", account: await claudeAccount(dir), path: dir, files: files.length, lastActive: await newestMtime(files) });
+    sources.push({ id: nextId("claude-code"), tool: "claude-code", account: await claudeAccount(dir, roots), path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
-  const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(/^\.codex([-_.][\w.-]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
+  const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(roots, /^\.codex([-_.][\w.-]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
   for (const dir of codex) {
     const files = await codexFiles(dir);
     if (files.length === 0) continue;
     sources.push({ id: nextId("codex"), tool: "codex", account: await codexAccount(dir), path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
   const explicit = new Set(o.cursorDbs.map((x) => resolve(x)));
-  for (const db of uniq([...cursorDbCandidates(), ...o.cursorDbs])) {
+  for (const db of uniq([...cursorDbCandidates(homes), ...o.cursorDbs])) {
     if (!(await exists(db))) {
       if (explicit.has(db)) throw new Error("no Cursor database at " + db);
       continue;
