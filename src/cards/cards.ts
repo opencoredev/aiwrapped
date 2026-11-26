@@ -75,7 +75,7 @@ function punchCard(x: number, y: number, w: number, h: number, message: string, 
     ROWS.forEach((row, r) => {
       const cy = y + top + r * pitchY + pitchY / 2;
       if (punched.includes(row)) out.push(rect(cx - 6, cy - 15, 12, 30, hole, 'rx="2"'));
-      else if (row >= 0) out.push(text(String(row), { x: cx, y: cy + 7, size: 17, font: "mono", fill: print, anchor: "middle", opacity: 0.5 }));
+      else if (row <= 9) out.push(text(String(row), { x: cx, y: cy + 7, size: 17, font: "mono", fill: print, anchor: "middle", opacity: 0.5 }));
     });
   });
   return out.join("");
