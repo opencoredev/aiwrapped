@@ -106,19 +106,32 @@ function cover(w: Wrapped): Frame {
 function receipts(w: Wrapped): Frame {
   const rows: [string, string][] = [["DAYS WITH AI", comma(w.activeDays)]];
   rows.push(w.tokens.total > 0 ? ["TOKENS", compact(w.tokens.total)] : ["PROMPTS", big(w.prompts)]);
-  rows.push(w.cost > 0 ? ["COMPUTE, AT API PRICES", money(w.cost)] : ["WORDS READ BACK TO YOU", compact(w.wordsRead)]);
+  rows.push(w.cost > 0 ? ["AT API PRICES, THAT WOULD COST", money(w.cost)] : ["WORDS READ BACK TO YOU", compact(w.wordsRead)]);
   const body = rows.map(([label, value], i) => {
     const y = 420 + i * 450;
     return [
       text(String(i + 1).padStart(2, "0") + "  " + label, { y, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
-      text(value, { y: y + 330, size: fit(value, "display", CW, 360, -0.01), font: "display", fill: I, tracking: -0.01 }),
+      text(value, { y: y + 345, size: fit(value, "display", CW, 320, -0.01), font: "display", fill: I, tracking: -0.01 }),
       i < 2 ? hline(y + 390, I, 0.85) : "",
     ].join("");
   });
   return { sheet: "signal", body: title("the receipts.", "signal") + body.join("") };
 }
 
+export function logWindow(w: Wrapped): { from: number; partial: boolean } {
+  const from = w.activeIndexes.length > 0 ? w.firstIndex : 0;
+  return { from, partial: from > 45 };
+}
+
+export function periodLabel(w: Wrapped): string {
+  const { partial } = logWindow(w);
+  const who = w.name ? w.name.toLowerCase() + "'s" : "my";
+  return partial ? who + " ai logs, " + dayLabel(w.year, w.firstIndex) + " to " + dayLabel(w.year, w.lastIndex) : who + " " + w.year + " with ai";
+}
+
 function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: number, holeH: number, labels: boolean, today: number): string {
+  const active = new Set(w.activeIndexes);
+  const { from, partial } = logWindow(w);
   const lab = labels ? 92 : 0;
   const pitchX = (width - lab) / 31;
   const sorted = w.days.filter((n) => n > 0).sort((a, b) => a - b);
@@ -133,8 +146,8 @@ function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: nu
       const idx = Math.round((Date.UTC(w.year, m, d) - Date.UTC(w.year, 0, 1)) / 86_400_000);
       const cx = x0 + lab + (d - 1) * pitchX + pitchX / 2;
       const n = w.days[idx] ?? 0;
-      const active = n > 0 || (w.prompts === 0 && false);
-      if (active) out.push(rect(cx - pitchX * 0.3, cy - holeH / 2, pitchX * 0.6, holeH, n >= hot ? S : I, 'rx="3"'));
+      if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - holeH / 2, pitchX * 0.6, holeH, n >= hot ? S : I, 'rx="3"'));
+      else if (partial && idx < from) out.push('<line x1="' + (cx - pitchX * 0.28).toFixed(1) + '" y1="' + (cy + holeH * 0.32).toFixed(1) + '" x2="' + (cx + pitchX * 0.28).toFixed(1) + '" y2="' + (cy - holeH * 0.32).toFixed(1) + '" stroke="' + I + '" stroke-opacity="0.22" stroke-width="2"/>');
       else if (labels) out.push(text(String(d % 10), { x: cx, y: cy + 8, size: 18, font: "mono", fill: I, anchor: "middle", opacity: idx > today ? 0.18 : 0.42 }));
       else out.push(rect(cx - 1.5, cy - 1.5, 3, 3, I, 'fill-opacity="' + (idx > today ? 0.15 : 0.35) + '"'));
     }
@@ -142,8 +155,7 @@ function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: nu
   return out.join("");
 }
 
-function punched(w: Wrapped, now: number): Frame {
-  const today = Math.floor((now - Date.UTC(w.year, 0, 1)) / 86_400_000);
+function punched(w: Wrapped, today: number): Frame {
   const value = comma(w.activeDays);
   return {
     sheet: "paper",
@@ -159,7 +171,8 @@ function punched(w: Wrapped, now: number): Frame {
       rect(M, 1712, 14, 34, I, 'rx="2"'),
       text("ACTIVE", { x: M + 28, y: 1740, size: 24, font: "mono", fill: I }),
       rect(M + 160, 1712, 14, 34, S, 'rx="2"'),
-      text("TOP 25% DAYS", { x: M + 188, y: 1740, size: 24, font: "mono", fill: I }),
+      text("TOP 25%", { x: M + 188, y: 1740, size: 24, font: "mono", fill: I }),
+      logWindow(w).partial ? '<line x1="' + (M + 320) + '" y1="1742" x2="' + (M + 336) + '" y2="1714" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 352, y: 1740, size: 24, font: "mono", fill: I }) : "",
       text(w.busiestDay.count > 0 ? comma(w.busiestDay.count) + " PROMPTS ON YOUR BIGGEST DAY" : "", { x: W - M, y: 1740, size: 24, font: "mono", fill: I, anchor: "end" }),
     ].join(""),
   };
@@ -343,13 +356,14 @@ function vibes(w: Wrapped): Frame {
 }
 
 function projects(w: Wrapped): Frame {
-  const [first, ...rest] = w.projects;
+  const [first, ...rest] = w.projects.slice(0, 5);
   const name = upper(first?.name ?? "");
   const size = Math.max(120, fit(name, "display", CW, 260));
-  const nameLines = wrap(name, "display", size, CW).slice(0, 2);
+  const wrapped = wrap(name, "display", size, CW);
+  const nameLines = wrapped.length > 2 ? [wrapped[0]!, wrapped[1]!.replace(/[-_.]$/, "") + "..."] : wrapped;
   const after = 400 + nameLines.length * size * 0.9;
   const most = first?.prompts ?? 1;
-  const rows = rest.map((p, i) => {
+  const rows = rest.slice(0, 4).map((p, i) => {
     const y = after + 270 + i * 160;
     return text(String(i + 2).padStart(2, "0"), { y, size: 30, font: "monoBold", fill: S }) + text(upper(p.name), { x: M + 80, y, size: fit(upper(p.name), "monoBold", CW - 330, 36), font: "monoBold", fill: P }) + text(big(p.prompts), { x: W - M, y, size: 34, font: "mono", fill: P, anchor: "end" }) + meter(M + 80, y + 30, CW - 80, p.prompts / most, P, P);
   });
@@ -403,14 +417,13 @@ function roast(w: Wrapped): Frame {
   };
 }
 
-function spec(w: Wrapped, now: number): Frame {
-  const today = Math.floor((now - Date.UTC(w.year, 0, 1)) / 86_400_000);
+function spec(w: Wrapped, today: number): Frame {
   const who = w.name ? upper(w.name) : "SPEC SHEET";
   const rows: [string, string][] = [
     ["DAYS WITH AI", comma(w.activeDays)],
     ["PROMPTS", big(w.prompts)],
     [w.tokens.total > 0 ? "TOKENS" : "WORDS TYPED", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.wordsTyped)],
-    [w.cost > 0 ? "COMPUTE (API PRICES)" : "REPLIES", w.cost > 0 ? money(w.cost) : big(w.replies)],
+    [w.cost > 0 ? "AT API PRICES" : "REPLIES", w.cost > 0 ? money(w.cost) : big(w.replies)],
     ["TOP MODEL", upper(w.models[0]?.label ?? "-")],
     ["TOP TOOL", upper(w.sources[0]?.label ?? "-")],
     ["PEAK HOUR", upper(hourLabel(w.peakHour))],
@@ -425,7 +438,7 @@ function spec(w: Wrapped, now: number): Frame {
     sheet: "paper",
     body: [
       text(who, { y: 330, size: fit(who, "display", CW * 0.7, 190), font: "display", fill: I }),
-      text("my " + w.year + " with ai", { y: 430, size: 80, font: "serif", fill: I }),
+      text(periodLabel(w), { y: 430, size: Math.min(80, fit(periodLabel(w), "serif", CW, 80)), font: "serif", fill: I }),
       hline(480, I, 0.85),
       body.join(""),
       monthGrid(w, M, 1430, CW, 26, 16, false, today),
@@ -436,9 +449,10 @@ function spec(w: Wrapped, now: number): Frame {
 export function totalCard(w: Wrapped): Card {
   const side = W;
   const hero = w.cost > 0 ? money(w.cost) : w.tokens.total > 0 ? compact(w.tokens.total) : big(w.prompts);
-  const heroLabel = w.cost > 0 ? "OF COMPUTE, AT API PRICES" : w.tokens.total > 0 ? "TOKENS" : "PROMPTS";
+  const heroLabel = w.cost > 0 ? "AT API PRICES, THAT WOULD COST" : w.tokens.total > 0 ? "TOKENS USED" : "PROMPTS SENT";
+  const period = periodLabel(w);
   const stats: [string, string][] = [
-    ["DAYS", comma(w.activeDays)],
+    ["ACTIVE DAYS", comma(w.activeDays)],
     ["PROMPTS", big(w.prompts)],
     [w.tokens.total > 0 ? "TOKENS" : "REPLIES", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.replies)],
   ];
@@ -451,15 +465,15 @@ export function totalCard(w: Wrapped): Card {
     x += bw;
     return seg;
   });
-  const legend = w.toolCount + (w.toolCount === 1 ? " TOOL, " : " TOOLS, ") + w.accountCount + (w.accountCount === 1 ? " ACCOUNT: " : " ACCOUNTS: ") + w.sources.slice(0, 4).map((s) => upper(s.label) + " " + Math.round(s.share * 100) + "%").join(" · ");
+  const legend = w.toolCount + (w.toolCount === 1 ? " TOOL, " : " TOOLS, ") + w.accountCount + (w.accountCount === 1 ? " ACCOUNT: " : " ACCOUNTS: ") + w.sources.slice(0, 3).map((s) => upper(s.label) + " " + Math.round(s.share * 100) + "%").join(" · ") + (w.sources.length > 3 ? " +" + (w.sources.length - 3) : "");
   const body = [
     rect(36, 36, W - 72, side - 72, "none", 'stroke="' + P + '" stroke-opacity="0.85" stroke-width="3"'),
     text("AI WRAPPED / " + w.year, { y: 112, size: 28, font: "monoBold", fill: P, tracking: 0.08 }),
     text("ONE TOTAL", { x: W - M, y: 112, size: 28, font: "mono", fill: P, anchor: "end", tracking: 0.08 }),
     hline(140, P, 0.85),
-    text(w.name ? w.name.toLowerCase() + "'s year with ai" : "my year with ai", { y: 222, size: 80, font: "serif", fill: P }),
-    text(hero, { y: 498, size: fit(hero, "display", CW, 228, -0.01), font: "display", fill: S, tracking: -0.01 }),
-    text(heroLabel, { y: 550, size: 28, font: "monoBold", fill: P, tracking: 0.06 }),
+    text(period, { y: 222, size: Math.min(80, fit(period, "serif", CW, 80)), font: "serif", fill: P }),
+    text(heroLabel, { y: 316, size: 46, font: "bold", fill: P, tracking: 0.02 }),
+    text(hero, { y: 540, size: fit(hero, "display", CW, 220, -0.01), font: "display", fill: S, tracking: -0.01 }),
     hline(594, P, 0.4),
     row.join(""),
     strip.join(""),
@@ -471,13 +485,13 @@ export function totalCard(w: Wrapped): Card {
   return { slug: "total-square", title: "the total, for x", svg: doc(I, body, side) };
 }
 
-export interface CardOptions { roast: boolean; hideProjects: boolean; now: number }
+export interface CardOptions { roast: boolean; hideProjects: boolean; today: number }
 
 export function buildCards(w: Wrapped, o: CardOptions): Card[] {
   const plan: [string, string, () => Frame, boolean][] = [
     ["cover", "your year with ai", () => cover(w), true],
     ["receipts", "the receipts", () => receipts(w), true],
-    ["punched", "your year, punched", () => punched(w, o.now), w.activeDays > 0],
+    ["punched", "your year, punched", () => punched(w, o.today), w.activeDays > 0],
     ["prompts", "prompts you sent", () => prompts(w), w.prompts > 0],
     ["peak-hour", "your peak hour", () => dial(w), w.prompts >= 10],
     ["tools", "where it happened", () => tools(w), w.sources.length > 0],
@@ -487,7 +501,7 @@ export function buildCards(w: Wrapped, o: CardOptions): Card[] {
     ["projects", "where you lived", () => projects(w), !o.hideProjects && w.projects.length > 0],
     ["class", "your classification", () => persona(w), true],
     ["roast", "incident report", () => roast(w), o.roast && w.roasts.length > 0],
-    ["spec-sheet", "your year, one sheet", () => spec(w, o.now), true],
+    ["spec-sheet", "your year, one sheet", () => spec(w, o.today), true],
   ];
   const chosen = plan.filter((p) => p[3]);
   return chosen.map(([slug, t, make], i) => ({ slug, title: t, svg: frame(w, make(), i, chosen.length) }));

@@ -1,23 +1,28 @@
 import { stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { Collector } from "../collector.js";
-import { arr, forEachLine, num, obj, parseJson, pool, str, time, walk } from "../fsutil.js";
-import { isAgentSent, isInjected, lineCount } from "../text.js";
+import { arr, forEachLine, num, obj, parseJson, pool, str, time, walk, type Json } from "../fsutil.js";
+import { isAgentSent, isInjected, lineCount, projectName } from "../text.js";
 import type { Source } from "../types.js";
 
 export const claudeCodeFiles = (dir: string): Promise<string[]> => walk(join(dir, "projects"), (n) => n.endsWith(".jsonl"));
 
+const ROLE_LINE = /"type"\s*:\s*"(user|assistant)"/;
+
 function userText(content: unknown): string | null {
-  if (typeof content === "string") return content;
+  if (typeof content === "string") return isInjected(content) ? null : content;
   const parts: string[] = [];
   for (const b of arr(content)) {
     const block = obj(b);
-    if (block?.type === "text") parts.push(str(block.text) ?? "");
+    const t = block?.type === "text" ? str(block.text) : undefined;
+    if (t !== undefined && !isInjected(t)) parts.push(t);
   }
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-const project = (cwd: string | undefined): string | null => (cwd ? basename(cwd) || null : null);
+interface Reply { ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: string[] }
+
+const usageTotal = (u: Json) => num(u.input_tokens) + num(u.output_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
 
 export async function readClaudeCode(source: Source, c: Collector, onFile: () => void): Promise<void> {
   const files = await claudeCodeFiles(source.path);
@@ -25,8 +30,9 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
     const s = await stat(file).catch(() => null);
     onFile();
     if (!s || s.mtimeMs < c.window.start) return;
+    const replies = new Map<string, Reply>();
     await forEachLine(file, (line) => {
-      if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return;
+      if (!ROLE_LINE.test(line)) return;
       const o = obj(parseJson(line));
       const msg = obj(o?.message);
       if (!o || !msg) return;
@@ -35,24 +41,32 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       const uuid = str(o.uuid);
       if (uuid && !c.once("cc:" + uuid)) return;
       const session = str(o.sessionId) ?? file;
-      const proj = project(str(o.cwd));
+      const project = projectName(str(o.cwd));
       const sidechain = o.isSidechain === true;
       if (o.type === "user") {
         if (o.isMeta === true || o.isCompactSummary === true) return;
         const text = userText(msg.content);
-        if (text === null || isInjected(text)) return;
-        c.message(source, { ts, session, role: "user", byAgent: sidechain || isAgentSent(text), text, project: proj });
+        if (text === null) return;
+        c.message(source, { ts, session, role: "user", byAgent: sidechain || isAgentSent(text), text, project });
         return;
       }
       if (o.type !== "assistant") return;
-      const model = str(msg.model) ?? null;
-      if (model === "<synthetic>") return;
-      let text = "";
+      const model = str(msg.model);
+      if (!model || model === "<synthetic>") return;
+      const id = str(msg.id) ?? uuid ?? file + ts;
+      const reply = replies.get(id) ?? { ts, session, byAgent: sidechain, model, project, usage: null, text: [] };
+      const usage = obj(msg.usage);
+      if (usage && (!reply.usage || usageTotal(usage) >= usageTotal(reply.usage))) reply.usage = usage;
       for (const b of arr(msg.content)) {
         const block = obj(b);
         if (!block) continue;
-        if (block.type === "text") text += str(block.text) ?? "";
+        if (block.type === "text") {
+          const t = str(block.text) ?? "";
+          if (t && !reply.text.includes(t)) reply.text.push(t);
+        }
         if (block.type !== "tool_use") continue;
+        const toolId = str(block.id);
+        if (toolId && !c.once("cct:" + toolId)) continue;
         const name = str(block.name) ?? "";
         const input = obj(block.input) ?? {};
         c.tool(source, ts, name === "Bash");
@@ -65,13 +79,12 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
           }
         }
       }
-      const id = str(msg.id);
-      const first = id ? c.once("ccm:" + source.id + ":" + id) : true;
-      c.message(source, { ts, session, role: "assistant", byAgent: sidechain, text, model, project: proj, counted: first });
-      const usage = obj(msg.usage);
-      if (first && usage && model) {
-        c.addUsage(source, { ts, model, input: num(usage.input_tokens), output: num(usage.output_tokens), cacheRead: num(usage.cache_read_input_tokens), cacheWrite: num(usage.cache_creation_input_tokens) });
-      }
+      replies.set(id, reply);
     });
+    for (const [id, r] of replies) {
+      if (!c.once("ccm:" + source.id + ":" + id)) continue;
+      c.message(source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: r.text.join("\n"), model: r.model, project: r.project });
+      if (r.usage) c.addUsage(source, { ts: r.ts, model: r.model, input: num(r.usage.input_tokens), output: num(r.usage.output_tokens), cacheRead: num(r.usage.cache_read_input_tokens), cacheWrite: num(r.usage.cache_creation_input_tokens) });
+    }
   });
 }

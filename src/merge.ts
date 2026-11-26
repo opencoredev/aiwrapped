@@ -7,6 +7,9 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
   const [first] = list;
   if (!first) throw new Error("nothing to merge");
   if (list.some((w) => w.year !== first.year)) throw new Error("every wrapped.json must be from the same year");
+  if (list.some((w) => w.timeZone !== first.timeZone)) throw new Error("every wrapped.json must use the same time zone. re-run each machine with --tz " + first.timeZone);
+  const prints = list.map((w) => JSON.stringify([w.sources.map((s) => [s.tool, s.prompts, s.replies]), w.tokens, w.days]));
+  if (new Set(prints).size < prints.length) throw new Error("two of those files are the same history. merge each machine once.");
   const sources = list.flatMap((w, m) => w.sources.map((s) => ({ ...s, id: "m" + (m + 1) + ":" + s.id })));
   const labels = sourceLabels(sources);
   const prompts = sum(list.map((w) => w.prompts));
@@ -15,7 +18,9 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
   const days = list.slice(1).reduce((acc, w) => add(acc, w.days), first.days);
   const hours = list.slice(1).reduce((acc, w) => add(acc, w.hours), first.hours);
   const active = [...new Set(list.flatMap((w) => w.activeIndexes))].sort((a, b) => a - b);
-  const weighted = (pick: (w: Wrapped) => number) => (prompts > 0 ? Math.round(sum(list.map((w) => pick(w) * w.prompts)) / prompts) : 0);
+  const lateNight = sum(list.map((w) => w.lateNight));
+  const weekend = sum(list.map((w) => w.weekend));
+  const costExact = sum(list.map((w) => w.costExact));
   const models = new Map<string, ModelStat>();
   for (const m of list.flatMap((w) => w.models)) {
     const cur = models.get(m.label) ?? { ...m, replies: 0, tokens: 0, cost: 0 };
@@ -52,17 +57,22 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
       weekdays: list.slice(1).reduce((acc, w) => add(acc, w.weekdays), first.weekdays),
       months: list.slice(1).reduce((acc, w) => add(acc, w.months), first.months),
       peakHour: peakOf(hours),
-      lateNightPct: weighted((w) => w.lateNightPct),
-      weekendPct: weighted((w) => w.weekendPct),
+      lateNightPct: prompts > 0 ? Math.round((lateNight / prompts) * 100) : 0,
+      weekendPct: prompts > 0 ? Math.round((weekend / prompts) * 100) : 0,
+      lateNight,
+      weekend,
+      firstIndex: active[0] ?? 0,
+      lastIndex: active[active.length - 1] ?? 0,
+      costExact,
       wordsTyped,
       wordsRead: sum(list.map((w) => w.wordsRead)),
       avgPromptWords: prompts > 0 ? Math.round(wordsTyped / prompts) : 0,
       tokens: pick(tokenKeys, (w) => w.tokens),
-      cost: sum(list.map((w) => w.cost)),
+      cost: Math.round(costExact),
       models: [...models.values()].sort((a, b) => b.replies - a.replies || a.label.localeCompare(b.label)),
       code: pick(codeKeys, (w) => w.code),
       vibes: pick(vibeKeys, (w) => w.vibes),
-      projects: [...projects.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([name, n]) => ({ name, prompts: n })),
+      projects: [...projects.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 50).map(([name, n]) => ({ name, prompts: n })),
       longestSession: list.map((w) => w.longestSession).reduce((a, b) => (b.prompts + b.replies > a.prompts + a.replies ? b : a)),
     },
     o.roast,

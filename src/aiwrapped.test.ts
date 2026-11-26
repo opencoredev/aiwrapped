@@ -10,7 +10,12 @@ import { Collector } from "./collector.js";
 import { collect, discover } from "./discover.js";
 import { toPng } from "./render.js";
 import { cleanProject, computeStats } from "./stats.js";
-import { analyze, countPatchLines } from "./text.js";
+import { analyze, countPatchLines, isInjected, lineCount, projectName } from "./text.js";
+import { mergeWrapped } from "./merge.js";
+import { viewer } from "./html.js";
+import { readCodex } from "./sources/codex.js";
+import { readClaudeCode } from "./sources/claude-code.js";
+import type { Source } from "./types.js";
 
 const base = process.env.TMPDIR ?? join(process.cwd(), ".tmp");
 mkdirSync(base, { recursive: true });
@@ -116,7 +121,10 @@ describe("text", () => {
     expect([t.please, t.thanks, t.broken, t.swears, t.words]).toEqual([1, 1, 1, 1, 8]);
     expect(analyze("You're absolutely right! I apologize.", "assistant")).toMatchObject({ absolutelyRight: 1, apologies: 1 });
   });
-  it("counts patch lines", () => expect(countPatchLines("*** Begin Patch\n+++ a\n--- b\n+x\n-y\n+z")).toEqual({ added: 2, removed: 1 }));
+  it("counts patch lines, including content that starts with ++ or --", () => expect(countPatchLines("*** Begin Patch\n*** Update File: a\n+++ a\n--- b\n+x\n-y\n+z")).toEqual({ added: 3, removed: 2 }));
+  it("counts a trailing newline as a terminator", () => expect(lineCount("a\nb\n")).toBe(2));
+  it("keeps windows project names short", () => expect(projectName("C:\\Users\\sample\\repo")).toBe("repo"));
+  it("keeps ordinary prompts that start with Caveat", () => expect(isInjected("Caveat: this might be slow")).toBe(false));
   it("cleans scratch project names", () => {
     expect(cleanProject("2026-11-12-hill-climb-council-11ee2f13")).toBe("hill-climb-council");
     expect(cleanProject("t3-54b63e5e")).toBeNull();
@@ -165,6 +173,53 @@ describe("parsing", () => {
   });
 });
 
+describe("edge cases from review", () => {
+  const src = (tool: Source["tool"], path: string): Source => ({ id: tool, tool, account: "x", path, files: 0, lastActive: null });
+  it("takes the final usage of a streamed claude reply and reads spaced json", async () => {
+    const dir = join(root, "cc-edge");
+    writeClaude(dir, "e1", []);
+    const p = join(dir, "projects", "-home-me-code-app", "e1.jsonl");
+    const base = { type: "assistant", sessionId: "e1", timestamp: "2026-08-01T12:00:00Z" };
+    writeFileSync(p, [
+      JSON.stringify({ ...base, uuid: "x1", message: { id: "mx", model: "claude-opus-4-5", content: [{ type: "thinking", thinking: "t" }] } }),
+      JSON.stringify({ ...base, uuid: "x2", message: { id: "mx", model: "claude-opus-4-5", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 20, output_tokens: 3 } } }),
+      JSON.stringify({ ...base, uuid: "x3", message: { id: "mx", model: "claude-opus-4-5", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 20, output_tokens: 3 } } }),
+      JSON.stringify({ type: "user", uuid: "x4", sessionId: "e1", timestamp: "2026-08-01T12:01:00Z", message: { role: "user", content: "spaced" } }).replace('"type":"user"', '"type": "user"'),
+    ].join("\n"));
+    const c = new Collector(window);
+    await readClaudeCode(src("claude-code", dir), c, () => {});
+    expect(c.usage.map((u) => u.input + u.output)).toEqual([23]);
+    expect(c.messages.filter((m) => m.role === "assistant").map((m) => m.words)).toEqual([1]);
+    expect(c.messages.filter((m) => m.role === "user")).toHaveLength(1);
+  });
+  it("skips malformed codex snapshots and prefers the fuller copy", async () => {
+    const dir = join(root, "cx-edge");
+    const d = join(dir, "sessions", "2026", "05", "01");
+    mkdirSync(d, { recursive: true });
+    mkdirSync(join(dir, "archived_sessions"), { recursive: true });
+    const tc = (t: Record<string, number>, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: t } } });
+    const rows = [
+      { timestamp: "2026-05-01T10:00:00Z", type: "session_meta", payload: { id: "e2" } },
+      { timestamp: "2026-05-01T10:00:01Z", type: "event_msg", payload: { type: "user_message", message: "one" } },
+      tc({ input_tokens: 100, output_tokens: 10 }, "2026-05-01T10:00:02Z"),
+      tc({ output_tokens: 12 }, "2026-05-01T10:00:03Z"),
+      tc({ input_tokens: 150, output_tokens: 15 }, "2026-05-01T10:00:04Z"),
+    ];
+    writeFileSync(join(d, "rollout-a.jsonl"), jsonl(rows.slice(0, 3)));
+    writeFileSync(join(dir, "archived_sessions", "rollout-a.jsonl"), jsonl([...rows, { timestamp: "2026-05-01T10:00:05Z", type: "event_msg", payload: { type: "user_message", message: "two" } }]));
+    const c = new Collector(window);
+    await readCodex(src("codex", dir), c, () => {});
+    expect(c.usage.reduce((a, u) => a + u.input + u.output + u.cacheRead, 0)).toBe(165);
+    expect(c.messages.filter((m) => m.role === "user")).toHaveLength(2);
+  });
+  it("starts the year at local midnight in fractional-offset zones", () => {
+    const k = new Clock("Asia/Kathmandu");
+    const start = k.startOfYear(2026);
+    expect(k.parts(start)).toMatchObject({ year: 2026, month: 1, day: 1, hour: 0, minute: 0 });
+    expect(k.parts(start - 1).year).toBe(2025);
+  });
+});
+
 describe("stats and cards", () => {
   it("is deterministic", async () => {
     const a = (await run()).w;
@@ -175,7 +230,6 @@ describe("stats and cards", () => {
     expect(a.accountCount).toBe(6);
   });
   it("merges machines into one total", async () => {
-    const { mergeWrapped } = await import("./merge.js");
     const a = (await run(["claude-code", "codex"])).w;
     const b = (await run(["cursor", "chatgpt"])).w;
     const m = mergeWrapped([a, b], { roast: true, now: Date.parse("2026-12-01T00:00:00Z"), name: null });
@@ -184,10 +238,18 @@ describe("stats and cards", () => {
     expect(m.accountCount).toBe(4);
     expect(m.activeDays).toBe(new Set([...a.activeIndexes, ...b.activeIndexes]).size);
     expect(m.sources.map((s) => s.label).sort()).toEqual(["chatgpt", "claude code", "codex", "cursor"]);
+    expect(() => mergeWrapped([a, a], { roast: false, now: 0, name: null })).toThrow(/same history/);
+    expect(() => mergeWrapped([a, { ...b, timeZone: "UTC" }], { roast: false, now: 0, name: null })).toThrow(/time zone/);
+  });
+  it("escapes the name in the viewer", async () => {
+    const { w } = await run(["codex"]);
+    const html = viewer({ ...w, name: "</title><script>x</script>" }, []);
+    expect(html).not.toContain("<script>x</script>");
+    expect(html).toMatch(/script-src 'sha256-/);
   });
   it("renders every card to a png", async () => {
     const { w } = await run();
-    const cards = buildCards(w, { roast: true, hideProjects: false, now: Date.parse("2026-12-01T00:00:00Z") });
+    const cards = buildCards(w, { roast: true, hideProjects: false, today: 334 });
     expect(cards.length).toBeGreaterThanOrEqual(10);
     for (const card of cards) {
       expect(card.svg).not.toMatch(/NaN|undefined|Infinity/);
@@ -195,6 +257,6 @@ describe("stats and cards", () => {
     }
     expect(toPng(totalCard(w).svg).subarray(1, 4).toString()).toBe("PNG");
     expect(shareText(w)).toContain("npx aiwrapped");
-    expect(buildCards(w, { roast: false, hideProjects: true, now: 0 }).map((c) => c.slug)).not.toContain("projects");
+    expect(buildCards(w, { roast: false, hideProjects: true, today: 0 }).map((c) => c.slug)).not.toContain("projects");
   });
 });

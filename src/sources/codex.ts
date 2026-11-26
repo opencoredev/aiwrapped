@@ -1,8 +1,10 @@
+import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
 import type { Collector } from "../collector.js";
-import { arr, forEachLine, num, obj, parseJson, pool, str, time, walk, type Json } from "../fsutil.js";
-import { countPatchLines, isAgentSent, isInjected } from "../text.js";
+import { arr, forEachLine, obj, parseJson, pool, str, time, walk, type Json } from "../fsutil.js";
+import { countPatchLines, isAgentSent, isInjected, projectName } from "../text.js";
 import type { Source } from "../types.js";
 
 export async function codexFiles(dir: string): Promise<string[]> {
@@ -15,6 +17,7 @@ function contentText(content: unknown, kind: string): string {
     .map((b) => obj(b))
     .filter((b): b is Json => b?.type === kind)
     .map((b) => str(b.text) ?? "")
+    .filter((t) => !isInjected(t))
     .join("\n");
 }
 
@@ -22,31 +25,70 @@ const SHELL = new Set(["shell", "exec_command", "local_shell", "container.exec",
 
 interface Totals { input: number; cached: number; output: number }
 
-export async function readCodex(source: Source, c: Collector, onFile: () => void): Promise<void> {
-  const files = await codexFiles(source.path);
-  await pool(files, 6, async (file) => {
+const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+
+function totals(v: unknown): Totals | null {
+  const t = obj(v);
+  const input = count(t?.input_tokens);
+  const output = count(t?.output_tokens);
+  if (input === null || output === null) return null;
+  return { input, output, cached: count(t?.cached_input_tokens) ?? 0 };
+}
+
+async function sessionId(file: string): Promise<string> {
+  const rl = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
+  let seen = 0;
+  try {
+    for await (const line of rl) {
+      const o = obj(parseJson(line));
+      if (o?.type === "session_meta") return str(obj(o.payload)?.id) ?? file;
+      if (++seen > 20) break;
+    }
+  } finally {
+    rl.close();
+  }
+  return file;
+}
+
+async function pickCopies(files: string[]): Promise<string[]> {
+  const best = new Map<string, { file: string; size: number }>();
+  await pool(files, 8, async (file) => {
     const s = await stat(file).catch(() => null);
+    if (!s) return;
+    const id = await sessionId(file);
+    const cur = best.get(id);
+    if (!cur || s.size > cur.size || (s.size === cur.size && file < cur.file)) best.set(id, { file, size: s.size });
+  });
+  return [...best.values()].map((b) => b.file).sort();
+}
+
+export async function readCodex(source: Source, c: Collector, onFile: () => void): Promise<void> {
+  const all = await codexFiles(source.path);
+  const recent: string[] = [];
+  for (const f of all) {
+    const s = await stat(f).catch(() => null);
+    if (s && s.mtimeMs >= c.window.start) recent.push(f);
+    else onFile();
+  }
+  const files = await pickCopies(recent);
+  for (let i = files.length; i < recent.length; i++) onFile();
+  await pool(files, 6, async (file) => {
     onFile();
-    if (!s || s.mtimeMs < c.window.start) return;
-    let skip = false;
     let session = basename(file);
     let proj: string | null = null;
     let model = "gpt";
     let byAgent = false;
     let prev: Totals = { input: 0, cached: 0, output: 0 };
-    const fromEvents: { ts: number; text: string }[] = [];
-    const fromItems: { ts: number; text: string }[] = [];
+    const events: { ts: number; text: string }[] = [];
+    const items: { ts: number; text: string }[] = [];
     await forEachLine(file, (line) => {
-      if (skip) return;
       const o = obj(parseJson(line));
       const p = obj(o?.payload);
       if (!o || !p) return;
       const ts = time(o.timestamp);
       if (o.type === "session_meta") {
         session = str(p.id) ?? session;
-        if (!c.once("cx:" + session)) skip = true;
-        const cwd = str(p.cwd);
-        if (cwd) proj = basename(cwd);
+        proj = projectName(str(p.cwd)) ?? proj;
         byAgent = p.thread_source === "subagent" || obj(p.source)?.subagent !== undefined;
         return;
       }
@@ -58,16 +100,16 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         if (p.type === "thread_settings_applied") model = str(obj(p.thread_settings)?.model) ?? model;
         if (p.type === "user_message") {
           const text = str(p.message) ?? "";
-          if (!isInjected(text)) fromEvents.push({ ts, text });
+          if (!isInjected(text)) events.push({ ts, text });
         }
         if (p.type === "token_count") {
-          const t = obj(obj(p.info)?.total_token_usage);
-          if (!t) return;
-          const now: Totals = { input: num(t.input_tokens), cached: num(t.cached_input_tokens), output: num(t.output_tokens) };
-          if (now.input < prev.input) prev = { input: 0, cached: 0, output: 0 };
+          const now = totals(obj(p.info)?.total_token_usage);
+          if (!now) return;
+          if (now.input < prev.input && now.output < prev.output) prev = { input: 0, cached: 0, output: 0 };
+          if (now.input < prev.input || now.output < prev.output) return;
           const dIn = now.input - prev.input;
-          const dCached = Math.max(0, now.cached - prev.cached);
-          c.addUsage(source, { ts, model, input: Math.max(0, dIn - dCached), cacheRead: dCached, cacheWrite: 0, output: Math.max(0, now.output - prev.output) });
+          const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
+          c.addUsage(source, { ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
           prev = now;
         }
         return;
@@ -75,7 +117,7 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
       if (o.type !== "response_item") return;
       if (p.type === "message" && p.role === "user") {
         const text = contentText(p.content, "input_text");
-        if (!isInjected(text)) fromItems.push({ ts, text });
+        if (text.trim()) items.push({ ts, text });
       }
       if (p.type === "message" && p.role === "assistant") {
         c.message(source, { ts, session, role: "assistant", byAgent, text: contentText(p.content, "output_text"), model, project: proj });
@@ -92,9 +134,8 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         }
       }
     });
-    if (skip) return;
-    for (const u of fromEvents.length > 0 ? fromEvents : fromItems) {
-      c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
-    }
+    const seen = new Set(events.map((e) => e.text.trim()));
+    const prompts = [...events, ...items.filter((i) => !seen.has(i.text.trim()))];
+    for (const u of prompts) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
   });
 }

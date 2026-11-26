@@ -5,7 +5,7 @@ import type { Collector } from "./collector.js";
 import { exists, newestMtime, obj, str } from "./fsutil.js";
 import { claudeCodeFiles, readClaudeCode } from "./sources/claude-code.js";
 import { codexFiles, readCodex } from "./sources/codex.js";
-import { cursorComposerCount, readCursor } from "./sources/cursor.js";
+import { probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
 import type { Source, ToolKind } from "./types.js";
 
@@ -69,10 +69,11 @@ function cursorDbCandidates(): string[] {
 
 const uniq = (xs: string[]): string[] => [...new Set(xs.map((x) => resolve(x)))];
 
-export interface Discovered { sources: Source[]; bundles: Map<string, ExportBundle> }
+export interface Discovered { sources: Source[]; bundles: Map<string, ExportBundle>; warnings: string[] }
 
 export async function discover(o: Overrides): Promise<Discovered> {
   const sources: Source[] = [];
+  const warnings: string[] = [];
   const bundles = new Map<string, ExportBundle>();
   const counter = new Map<ToolKind, number>();
   const nextId = (tool: ToolKind) => {
@@ -93,12 +94,20 @@ export async function discover(o: Overrides): Promise<Discovered> {
     if (files.length === 0) continue;
     sources.push({ id: nextId("codex"), tool: "codex", account: await codexAccount(dir), path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
-  const dbs = uniq([...cursorDbCandidates(), ...o.cursorDbs]);
-  for (const db of dbs) {
-    if (!(await exists(db))) continue;
-    const n = await cursorComposerCount(db);
-    if (n === 0) continue;
-    sources.push({ id: nextId("cursor"), tool: "cursor", account: tilde(db), path: db, files: n, lastActive: await newestMtime([db]) });
+  const explicit = new Set(o.cursorDbs.map((x) => resolve(x)));
+  for (const db of uniq([...cursorDbCandidates(), ...o.cursorDbs])) {
+    if (!(await exists(db))) {
+      if (explicit.has(db)) throw new Error("no Cursor database at " + db);
+      continue;
+    }
+    const probe = await probeCursor(db);
+    if (!probe.ok) {
+      if (explicit.has(db)) throw new Error("couldn't read Cursor database " + tilde(db) + ": " + probe.reason);
+      warnings.push("skipped Cursor (" + tilde(db) + "): " + probe.reason);
+      continue;
+    }
+    if (probe.chats === 0) continue;
+    sources.push({ id: nextId("cursor"), tool: "cursor", account: tilde(db), path: db, files: probe.chats, lastActive: await newestMtime([db]) });
   }
   for (const file of o.imports) {
     const bundle = await loadExport(resolve(file));
@@ -106,7 +115,7 @@ export async function discover(o: Overrides): Promise<Discovered> {
     bundles.set(id, bundle);
     sources.push({ id, tool: bundle.tool, account: bundle.account ?? basename(file), path: resolve(file), files: bundle.conversations.length, lastActive: await newestMtime([resolve(file)]) });
   }
-  return { sources, bundles };
+  return { sources, bundles, warnings };
 }
 
 export async function collect(sources: Source[], bundles: Map<string, ExportBundle>, c: Collector, onProgress: (source: Source, done: number) => void): Promise<void> {

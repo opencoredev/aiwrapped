@@ -30,6 +30,11 @@ export interface Wrapped {
   peakHour: number;
   lateNightPct: number;
   weekendPct: number;
+  lateNight: number;
+  weekend: number;
+  firstIndex: number;
+  lastIndex: number;
+  costExact: number;
   wordsTyped: number;
   wordsRead: number;
   avgPromptWords: number;
@@ -51,7 +56,7 @@ export function cleanProject(name: string): string | null {
     .replace(/[-_]?[0-9a-f]{6,}(?=$)/i, "")
     .replace(/^(t3|tmp|temp|scratch|worktree|wt)$/i, "")
     .replace(/^https?-.*/i, "");
-  if (n.length < 2 || /^[0-9a-f-]+$/i.test(n) || n === basenameOfHome) return null;
+  if (n.length < 2 || /^[0-9a-f-]+$/i.test(n) || n === basenameOfHome || n.split(/[-_ ]+/).length >= 5) return null;
   return n.length > 40 ? n.slice(0, 40) : n;
 }
 
@@ -238,6 +243,11 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     peakHour,
     lateNightPct: prompts > 0 ? Math.round((lateNight / prompts) * 100) : 0,
     weekendPct: prompts > 0 ? Math.round((weekend / prompts) * 100) : 0,
+    lateNight,
+    weekend,
+    firstIndex: sortedDays[0] ?? 0,
+    lastIndex: sortedDays[sortedDays.length - 1] ?? 0,
+    costExact: cost,
     wordsTyped,
     wordsRead,
     avgPromptWords: prompts > 0 ? Math.round(wordsTyped / prompts) : 0,
@@ -246,7 +256,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     models,
     code,
     vibes,
-    projects: top(projects).slice(0, 5).map(([name, n]) => ({ name, prompts: n })),
+    projects: top(projects).slice(0, 50).map(([name, n]) => ({ name, prompts: n })),
     longestSession: longest,
   };
   return finish(w, opts.roast, opts.now);

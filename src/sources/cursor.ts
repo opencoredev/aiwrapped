@@ -35,14 +35,18 @@ const safe = (s: string): unknown => {
   }
 };
 
-export async function cursorComposerCount(path: string): Promise<number> {
+export type CursorProbe = { ok: true; chats: number } | { ok: false; reason: string };
+
+export async function probeCursor(path: string): Promise<CursorProbe> {
   const db = await open(path);
-  if (!db) return 0;
+  if (!db) return { ok: false, reason: "couldn't open it (needs Node 22.13+ with node:sqlite, and the file must be readable)" };
   try {
+    const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cursorDiskKV'").get();
+    if (!hasTable) return { ok: false, reason: "it has no cursorDiskKV table, so this Cursor version isn't supported yet" };
     const row = obj(db.prepare("SELECT count(*) AS n FROM cursorDiskKV WHERE key LIKE 'composerData:%'").get());
-    return num(row?.n);
-  } catch {
-    return 0;
+    return { ok: true, chats: num(row?.n) };
+  } catch (e) {
+    return { ok: false, reason: /locked|busy/i.test(String(e)) ? "it's locked. quit Cursor and try again" : "it couldn't be read: " + String(e) };
   } finally {
     db.close();
   }
@@ -61,18 +65,18 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
       const id = str(data.composerId) ?? row.key.slice("composerData:".length);
       const created = time(data.createdAt);
       const fallbackModel = str(obj(data.modelConfig)?.modelName) ?? "cursor";
-      const bubbles: Json[] = [];
+      const bubbles = new Map<string, Json>();
+      arr(data.conversation).forEach((b, i) => {
+        const o = obj(b);
+        if (o) bubbles.set(str(o.bubbleId) ?? "inline:" + i, o);
+      });
       for (const h of arr(data.fullConversationHeadersOnly)) {
         const bid = str(obj(h)?.bubbleId);
-        if (!bid) continue;
+        if (!bid || bubbles.has(bid)) continue;
         const b = decode(obj(bubble.get("bubbleId:" + id + ":" + bid))?.value);
-        if (b) bubbles.push(b);
+        if (b) bubbles.set(bid, b);
       }
-      for (const b of arr(data.conversation)) {
-        const o = obj(b);
-        if (o) bubbles.push(o);
-      }
-      for (const b of bubbles) {
+      for (const b of bubbles.values()) {
         const ts = Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : created;
         const text = str(b.text) ?? "";
         const role = b.type === 1 ? "user" : b.type === 2 ? "assistant" : null;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { exec } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { buildCards, totalCard } from "./cards/cards.js";
@@ -28,7 +28,7 @@ usage
   npx aiwrapped prompt                 print the prompt to paste into your agent
 
 options
-  --sources <ids>       comma-separated ids from \`scan\` (default: all)
+  --sources <ids>       comma-separated ids from \`scan\` (default: all). --import files are always included
   --import <path>       a ChatGPT or Claude.ai export (.zip, folder or conversations.json); repeatable
   --claude-dir <dir>    extra Claude Code config dir (CLAUDE_CONFIG_DIR); repeatable
   --codex-dir <dir>     extra Codex home (CODEX_HOME); repeatable
@@ -50,13 +50,28 @@ const dim = (s: string) => (tty ? "\x1b[2m" + s + "\x1b[0m" : s);
 const log = (s = "") => process.stderr.write(s + "\n");
 
 function openPath(p: string): void {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? 'start ""' : "xdg-open";
-  exec(cmd + ' "' + p + '"', () => {});
+  const [cmd, args] = process.platform === "darwin" ? ["open", [p]] : process.platform === "win32" ? ["explorer.exe", [p]] : ["xdg-open", [p]];
+  execFile(cmd, args, (err) => {
+    if (err && process.platform !== "win32") log(dim("couldn't open it automatically: " + err.message));
+  });
 }
+
+const OWNED = /^\d{2}-[a-z-]+\.png$/;
+
+function asWrapped(v: unknown, file: string): Wrapped {
+  const o = v !== null && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  const ok = o && typeof o.year === "number" && Array.isArray(o.sources) && Array.isArray(o.days) && Array.isArray(o.hours) && Array.isArray(o.activeIndexes) && typeof o.tokens === "object" && typeof o.persona === "object" && typeof o.lateNight === "number";
+  if (!ok) throw new Error(file + " isn't a wrapped.json from this version of aiwrapped. make it again with `npx aiwrapped`.");
+  return v as Wrapped;
+}
+
+interface Saved { renderedAt?: number; options?: { roast?: boolean; hideProjects?: boolean } }
 
 async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjects: boolean; now: number; open: boolean }): Promise<string> {
   await mkdir(out, { recursive: true });
-  const cards = buildCards(w, o);
+  for (const f of await readdir(out)) if (OWNED.test(f)) await rm(join(out, f));
+  const today = new Clock(w.timeZone).dayOf(w.year, o.now);
+  const cards = buildCards(w, { ...o, today });
   log(orange("rendering") + " " + cards.length + " sheets");
   const slides = cards.map((c, i) => {
     const file = String(i + 1).padStart(2, "0") + "-" + c.slug + ".png";
@@ -124,14 +139,21 @@ async function main(): Promise<void> {
   if (cmd === "render") {
     const file = positionals[1];
     if (!file) throw new Error("usage: aiwrapped render <wrapped.json>");
-    const w = JSON.parse(await readFile(file, "utf8")) as Wrapped;
-    await writeOut({ ...w, name: name ?? w.name }, out, opts);
+    const raw: unknown = JSON.parse(await readFile(file, "utf8"));
+    const w = asWrapped(raw, file);
+    const saved = raw as Saved;
+    await writeOut({ ...w, name: name ?? w.name }, out, {
+      roast: values.roast ?? saved.options?.roast ?? false,
+      hideProjects: values["hide-projects"] ?? saved.options?.hideProjects ?? false,
+      now: saved.renderedAt ?? now,
+      open: opts.open,
+    });
     return;
   }
   if (cmd === "merge") {
     const files = positionals.slice(1);
     if (files.length < 2) throw new Error("usage: aiwrapped merge <a/wrapped.json> <b/wrapped.json> ...");
-    const list = await Promise.all(files.map(async (f) => JSON.parse(await readFile(f, "utf8")) as Wrapped));
+    const list = await Promise.all(files.map(async (f) => asWrapped(JSON.parse(await readFile(f, "utf8")), f)));
     await writeOut(mergeWrapped(list, { roast: opts.roast, now, name }), resolve(values.out ?? "aiwrapped-" + list[0]!.year + "-merged"), opts);
     return;
   }
@@ -143,6 +165,7 @@ async function main(): Promise<void> {
   }
 
   const found = await discover({ claudeDirs: values["claude-dir"] ?? [], codexDirs: values["codex-dir"] ?? [], cursorDbs: values["cursor-db"] ?? [], imports: values.import ?? [] });
+  for (const warning of found.warnings) log(dim(warning));
   if (cmd === "scan") {
     if (values.json) return void console.log(JSON.stringify(found.sources.map(({ id, tool, account, path, files, lastActive }) => ({ id, tool, account, path, sessions: files, lastActive: lastActive ? new Date(lastActive).toISOString() : null })), null, 2));
     if (found.sources.length === 0) log("no ai histories found. add exports with --import, or point at a folder with --claude-dir / --codex-dir.");
@@ -154,7 +177,7 @@ async function main(): Promise<void> {
   const wanted = values.sources?.split(",").map((s) => s.trim()).filter(Boolean);
   const unknown = wanted?.filter((id) => !found.sources.some((s) => s.id === id)) ?? [];
   if (unknown.length > 0) throw new Error("unknown source id: " + unknown.join(", ") + ". run `npx aiwrapped scan` to list ids.");
-  const sources = wanted ? found.sources.filter((s) => wanted.includes(s.id)) : found.sources;
+  const sources = wanted ? found.sources.filter((s) => wanted.includes(s.id) || found.bundles.has(s.id)) : found.sources;
   if (sources.length === 0) throw new Error("nothing to read. run `npx aiwrapped scan`, or add an export with --import.");
 
   const c = new Collector({ start: clock.startOfYear(year), end: clock.startOfYear(year + 1) });
