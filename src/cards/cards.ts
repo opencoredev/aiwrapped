@@ -194,14 +194,16 @@ function prompts(w: Wrapped): Frame {
   const books: string[] = [];
   const unit = [90_000, 50_000, 20_000, 10_000, 5_000, 2_000, 1_000, 500, 100].find((u) => w.wordsTyped / u >= 12) ?? 100;
   const count = Math.min(38, Math.max(1, Math.round(w.wordsTyped / unit)));
+  const widths = Array.from({ length: count }, () => 14 + Math.floor(r() * 12));
+  const heights = Array.from({ length: count }, () => 220 + Math.floor(r() * 140));
+  const scale = Math.min(1.6, (CW - 6 * (count - 1)) / widths.reduce((a, b) => a + b, 0));
+  const gap = count > 1 ? (CW - widths.reduce((a, b) => a + b * scale, 0)) / (count - 1) : 0;
   let x = M;
-  for (let i = 0; i < count; i++) {
-    const bw = Math.min(34, Math.floor((CW - 6 * (count - 1)) / count) - 2) + Math.floor(r() * 5) - 2;
-    if (x + bw > W - M) break;
-    const bh = 220 + Math.floor(r() * 140);
-    books.push(rect(x, 1700 - bh, bw, bh, i % 5 === 3 ? S : P, 'rx="2"'));
-    x += bw + 6;
-  }
+  widths.forEach((w0, i) => {
+    const bw = w0 * scale;
+    books.push(rect(x, 1700 - heights[i]!, bw, heights[i]!, i % 5 === 3 ? S : P, 'rx="2"'));
+    x += bw + gap;
+  });
   const pasted = w.prompts > 0 && w.wordsTyped / w.prompts > 80;
   const eq = [
     "= " + comma(w.wordsTyped) + (pasted ? " WORDS SENT" : " WORDS TYPED"),
