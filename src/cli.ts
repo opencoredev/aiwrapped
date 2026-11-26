@@ -103,6 +103,8 @@ function isWrapped(v: unknown): v is Wrapped {
 
 const total = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
+const sameFields = <T extends Record<string, number>>(a: T, b: T): boolean => Object.keys(b).every((k) => a[k] === b[k]);
+
 function consistent(w: Wrapped): boolean {
   const idx = w.activeIndexes;
   const active = new Set(idx);
@@ -118,8 +120,8 @@ function consistent(w: Wrapped): boolean {
     w.daysInYear === daysInYear(w.year) &&
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((m) => w.months[m] === total(w.days.filter((_, i) => new Date(Date.UTC(w.year, 0, 1 + i)).getUTCMonth() === m))) &&
     [0, 1, 2, 3, 4, 5, 6].every((d) => w.weekdays[d] === total(w.days.filter((_, i) => (new Date(Date.UTC(w.year, 0, 1 + i)).getUTCDay() + 6) % 7 === d))) &&
-    JSON.stringify(w.busiestDay) === JSON.stringify(busiestDay(w.days)) &&
-    JSON.stringify(w.longestStreak) === JSON.stringify(longestStreak(idx)) &&
+    sameFields(w.busiestDay, busiestDay(w.days)) &&
+    sameFields(w.longestStreak, longestStreak(idx)) &&
     w.peakHour === peakOf(w.hours)
   );
 }
@@ -161,7 +163,8 @@ async function readManifest(out: string): Promise<Owned> {
     throw refuse(out, "a " + MANIFEST + " aiwrapped can't read");
   }
   if (!isObj(v) || v.format !== MANIFEST_FORMAT || !isObj(v.files)) throw refuse(out, "a " + MANIFEST + " from another version of aiwrapped");
-  for (const [name, hashes] of Object.entries(v.files)) {
+  for (const [name, value] of Object.entries(v.files)) {
+    const hashes = typeof value === "string" ? [value] : value;
     if (!OWNED_NAME.test(name) || !Array.isArray(hashes) || hashes.length === 0 || !hashes.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) throw refuse(out, "a " + MANIFEST + " aiwrapped didn't write");
     owned.set(name, hashes as string[]);
   }
@@ -215,22 +218,34 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
     ["wrapped.json", JSON.stringify({ format: FORMAT, ...w, renderedAt: o.now, options: { roast: o.roast, hideProjects: o.hideProjects } }, null, 2)],
     ["index.html", viewer(w, [...slides, ...squares])],
   ];
-  const owned = await claimOutput(out, outputs.map(([f]) => f));
-  const next: Owned = new Map(outputs.map(([f, data]) => [f, [digest(data)]]));
-  const journal: Owned = new Map(owned);
-  for (const [f, [h]] of next) journal.set(f, [...new Set([...(owned.get(f) ?? []), h!])]);
-  await writeAtomic(join(out, MANIFEST), manifestJson(journal));
-  const changed = () => new Error(out + " changed while aiwrapped was writing. run it again, or pick an empty folder with --out.");
-  for (const [f, data] of outputs) {
-    if (!(await stillOurs(out, f, journal))) throw changed();
-    await writeAtomic(join(out, f), data);
+  const lock = join(out, ".aiwrapped.lock");
+  try {
+    await writeFile(lock, String(process.pid), { flag: "wx" });
+  } catch {
+    throw new Error("another aiwrapped run is writing to " + out + ". wait for it, or delete " + lock + " if none is running.");
   }
-  for (const old of owned.keys()) {
-    if (next.has(old)) continue;
-    if (!(await stillOurs(out, old, journal))) throw changed();
-    await rm(join(out, old), { force: true });
+  try {
+    const owned = await claimOutput(out, outputs.map(([f]) => f));
+    const next: Owned = new Map(outputs.map(([f, data]) => [f, [digest(data)]]));
+    const journal: Owned = new Map(owned);
+    for (const [f, [h]] of next) journal.set(f, [...new Set([...(owned.get(f) ?? []), h!])]);
+    await writeAtomic(join(out, MANIFEST), manifestJson(journal));
+    const changed = () => new Error(out + " changed while aiwrapped was writing. run it again, or pick an empty folder with --out.");
+    for (const [f, data] of outputs) {
+      if (!(await stillOurs(out, f, journal))) throw changed();
+      await writeAtomic(join(out, f), data);
+    }
+    for (const old of owned.keys()) {
+      if (next.has(old)) continue;
+      if (!(await stillOurs(out, old, journal))) throw changed();
+      await rm(join(out, old), { force: true });
+    }
+    const current = await regularFile(join(out, MANIFEST));
+    if (current === null || current === "foreign" || current.toString("utf8") !== manifestJson(journal)) throw changed();
+    await writeAtomic(join(out, MANIFEST), manifestJson(next));
+  } finally {
+    await rm(lock, { force: true });
   }
-  await writeAtomic(join(out, MANIFEST), manifestJson(next));
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);
   log();

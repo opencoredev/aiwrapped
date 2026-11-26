@@ -367,6 +367,17 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir("cx-close", [item("2026-10-06T12:59:53Z"), item("2026-10-06T13:00:00Z"), ev("2026-10-06T13:00:01Z")])), c, () => {});
     expect(c.messages.filter((m) => m.role === "user").map((m) => new Date(m.ts).toISOString()).sort()).toEqual(["2026-10-06T12:59:53.000Z", "2026-10-06T13:00:01.000Z"]);
   });
+  it("pairs a codex event with a closer twin that comes after it", async () => {
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-fwd", [item("2026-10-06T12:59:53Z"), ev("2026-10-06T13:00:00Z"), item("2026-10-06T13:00:01Z")])), c, () => {});
+    expect(c.messages.filter((m) => m.role === "user").map((m) => new Date(m.ts).toISOString()).sort()).toEqual(["2026-10-06T12:59:53.000Z", "2026-10-06T13:00:00.000Z"]);
+  });
+  it("treats codex developer and system messages as turn boundaries", async () => {
+    for (const role of ["developer", "system"]) {
+      const sep = { timestamp: "2026-10-06T10:00:02Z", type: "response_item", payload: { type: "message", role, content: [{ type: "input_text", text: "note" }] } };
+      expect(await userPrompts(codexDir("cx-" + role, [ev("2026-10-06T10:00:01Z"), sep, item("2026-10-06T10:00:03Z")]))).toBe(2);
+    }
+  });
   it("starts a new codex epoch when cached input falls", async () => {
     const tc = (t: Record<string, number>, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: t } } });
     const c = new Collector(window);

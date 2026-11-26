@@ -41,28 +41,36 @@ type Turn = { kind: "event" | "item"; ts: number; text: string } | { kind: "boun
 
 function prompts(seq: Turn[]): { ts: number; text: string }[] {
   const out: { ts: number; text: string }[] = [];
-  let open: { kind: "event" | "item"; ts: number; text: string; slot: number; paired: boolean }[] = [];
+  let segment: { kind: "event" | "item"; ts: number; text: string }[] = [];
+  const flush = () => {
+    const pairs: { e: number; i: number; dt: number }[] = [];
+    segment.forEach((ev, e) => {
+      if (ev.kind !== "event" || !Number.isFinite(ev.ts)) return;
+      segment.forEach((it, i) => {
+        if (it.kind !== "item" || !Number.isFinite(it.ts) || it.text.trim() !== ev.text.trim()) return;
+        const dt = Math.abs(it.ts - ev.ts);
+        if (dt <= MIRROR_MS) pairs.push({ e, i, dt });
+      });
+    });
+    pairs.sort((x, y) => x.dt - y.dt || x.e - y.e || x.i - y.i);
+    const used = new Set<number>();
+    const mirrored = new Set<number>();
+    for (const p of pairs) {
+      if (used.has(p.e) || used.has(p.i)) continue;
+      used.add(p.e);
+      used.add(p.i);
+      mirrored.add(p.i);
+    }
+    segment.forEach((r, k) => {
+      if (!mirrored.has(k)) out.push({ ts: r.ts, text: r.text });
+    });
+    segment = [];
+  };
   for (const t of seq) {
-    if (t.kind === "boundary") {
-      open = [];
-      continue;
-    }
-    const text = t.text.trim();
-    let twin: (typeof open)[number] | undefined;
-    if (Number.isFinite(t.ts)) {
-      for (const o of open) {
-        if (o.paired || o.kind === t.kind || o.text !== text || !Number.isFinite(o.ts) || Math.abs(o.ts - t.ts) > MIRROR_MS) continue;
-        if (!twin || Math.abs(o.ts - t.ts) < Math.abs(twin.ts - t.ts)) twin = o;
-      }
-    }
-    if (twin) {
-      twin.paired = true;
-      if (t.kind === "event") out[twin.slot] = { ts: t.ts, text: t.text };
-      continue;
-    }
-    open.push({ kind: t.kind, ts: t.ts, text, slot: out.length, paired: false });
-    out.push({ ts: t.ts, text: t.text });
+    if (t.kind === "boundary") flush();
+    else segment.push(t);
   }
+  flush();
   return out;
 }
 
@@ -154,7 +162,7 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         return;
       }
       if (o.type !== "response_item") return;
-      if (p.type !== "message" || p.role === "assistant") seq.push({ kind: "boundary" });
+      if (p.type !== "message" || p.role !== "user") seq.push({ kind: "boundary" });
       if (p.type === "message" && p.role === "user") {
         const text = contentText(p.content, "input_text");
         if (text.trim()) seq.push({ kind: "item", ts, text });

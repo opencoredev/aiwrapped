@@ -106,7 +106,7 @@ function cover(w: Wrapped): Frame {
 
 function receipts(w: Wrapped): Frame {
   const rows: [string, string][] = [["DAYS WITH AI", comma(w.activeDays)]];
-  rows.push(w.tokens.total > 0 ? ["TOKENS", compact(w.tokens.total)] : ["PROMPTS", big(w.prompts)]);
+  rows.push(w.tokens.total > 0 ? [w.tokens.cacheRead > w.tokens.total / 2 ? "TOKENS, MOSTLY CACHE READS" : "TOKENS", compact(w.tokens.total)] : ["PROMPTS", big(w.prompts)]);
   rows.push(w.cost > 0 ? ["AT API PRICES, THAT WOULD COST", money(w.cost)] : ["WORDS READ BACK TO YOU", compact(w.wordsRead)]);
   const body = rows.map(([label, value], i) => {
     const y = 420 + i * 450;
@@ -479,14 +479,16 @@ function spec(w: Wrapped, today: number): Frame {
       text(periodLabel(w), { y: 430, size: Math.min(80, fit(periodLabel(w), "serif", CW, 80)), font: "serif", fill: I }),
       hline(480, I, 0.85),
       body.join(""),
-      monthGrid(w, M, 1404, CW, 26, 16, false, today),
-      rect(M, 1738, 10, 26, I, 'rx="2"'),
-      text("ACTIVE", { x: M + 22, y: 1760, size: 26, font: "mono", fill: I }),
-      circle(M + 160, 1751, 4, I, 'fill-opacity="0.55"'),
-      text("NO ACTIVITY", { x: M + 174, y: 1760, size: 26, font: "mono", fill: I }),
-      rect(M + 380, 1746, 10, 10, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'),
-      text("NOT YET", { x: M + 400, y: 1760, size: 26, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 540) + '" y1="1762" x2="' + (M + 552) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("NO LOGS", { x: M + 564, y: 1760, size: 26, font: "mono", fill: I }) : "",
+      monthGrid(w, M, 1390, CW, 26, 16, false, today),
+      rect(M, 1730, 12, 16, I, 'rx="2"'),
+      text("ACTIVE", { x: M + 22, y: 1746, size: 26, font: "mono", fill: I }),
+      rect(M + 150, 1730, 12, 16, S, 'rx="2"'),
+      text("BUSIEST QUARTER", { x: M + 172, y: 1746, size: 26, font: "mono", fill: I }),
+      circle(M + 6, 1766, 4, I, 'fill-opacity="0.55"'),
+      text("NO ACTIVITY", { x: M + 22, y: 1775, size: 26, font: "mono", fill: I }),
+      rect(M + 245, 1761, 10, 10, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'),
+      text("NOT YET", { x: M + 265, y: 1775, size: 26, font: "mono", fill: I }),
+      logWindow(w).partial ? '<line x1="' + (M + 410) + '" y1="1777" x2="' + (M + 422) + '" y2="1755" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("NO LOGS", { x: M + 434, y: 1775, size: 26, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }
