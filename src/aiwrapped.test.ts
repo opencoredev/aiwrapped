@@ -437,8 +437,29 @@ describe("other machines", () => {
     const c = new Collector(window);
     await collect(mine, found.bundles, c, () => {});
     const opts = { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") };
-    expect(computeStats(c, mine, opts).accountCount).toBe(2);
+    expect(computeStats(c, mine, opts).accountCount).toBe(1);
     expect(computeStats(c, mine.map((s) => ({ ...s, email: undefined })), opts).accountCount).toBe(1);
+  });
+  it("counts the fullest cursor copy whatever the order", async () => {
+    const make = (d: string, bubbles: number) => {
+      const dir = join(root, d);
+      mkdirSync(dir, { recursive: true });
+      const db = new DatabaseSync(join(dir, "state.vscdb"));
+      db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+      const conversation = Array.from({ length: bubbles }, (_, i) => (i % 2 === 0 ? { bubbleId: "u" + i, type: 1, text: "go " + i, createdAt: Date.parse("2026-10-0" + (1 + i) + "T16:00:00Z") } : { bubbleId: "a" + i, type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } }));
+      db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run("composerData:grow", JSON.stringify({ composerId: "grow", createdAt: Date.parse("2026-10-01T16:00:00Z"), conversation }));
+      db.close();
+      return join(dir, "state.vscdb");
+    };
+    const old = make("cur-old", 2);
+    const full = make("cur-full", 4);
+    for (const order of [[old, full], [full, old]]) {
+      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, imports: [], homes: [] });
+      const mine = found.sources.filter((s) => order.includes(s.path));
+      const c = new Collector(window);
+      await collect(mine, found.bundles, c, () => {});
+      expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 2000000]);
+    }
   });
   it("reads a cursor chat copied to two machines once", async () => {
     const dbs = ["cur-a", "cur-b"].map((d) => {
@@ -466,7 +487,7 @@ describe("stats and cards", () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
     expect(a.activeDays).toBe(7);
     expect(a.toolCount).toBe(5);
-    expect(a.accountCount).toBe(6);
+    expect(a.accountCount).toBe(5);
   });
   it("merges machines into one total", async () => {
     const a = (await run(["claude-code", "codex"])).w;

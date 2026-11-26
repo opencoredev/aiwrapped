@@ -16,7 +16,7 @@ import { viewer } from "./html.js";
 import { promptText } from "./prompt.js";
 import { toPng } from "./render.js";
 import { SAMPLE_SOURCES, sampleCollector } from "./sample.js";
-import { busiestDay, computeStats, finish, longestStreak, peakOf, type Wrapped } from "./stats.js";
+import { ACCOUNT_KEY, accountCountOf, busiestDay, computeStats, finish, longestStreak, peakOf, type Wrapped } from "./stats.js";
 import { TOOL_LABEL, type ToolKind } from "./types.js";
 
 const HELP = `aiwrapped: your year with ai, made on your machine.
@@ -91,7 +91,7 @@ function isWrapped(v: unknown): v is Wrapped {
     numArr(v.activeIndexes) && (v.activeIndexes as number[]).every((i) => Number.isInteger(i) && i < daysInYear) &&
     Array.isArray(v.sessionKeys) && v.sessionKeys.length === v.sessions && v.sessionKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k)) &&
     nums(v, ["toolCount", "accountCount"]) &&
-    Array.isArray(v.accountKeys) && v.accountKeys.length === v.accountCount && v.accountKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k)) &&
+    (v.accountKeys === undefined || (Array.isArray(v.accountKeys) && v.accountKeys.every((k) => typeof k === "string" && ACCOUNT_KEY.test(k)))) &&
     nums(v, ["prompts", "agentPrompts", "replies", "sessions", "activeDays", "daysInYear", "peakHour", "lateNight", "weekend", "lateNightPct", "weekendPct", "wordsTyped", "wordsRead", "avgPromptWords", "cost", "costExact", "firstIndex", "lastIndex"]) &&
     nums(v.tokens, ["input", "output", "cacheRead", "cacheWrite", "total"]) &&
     nums(v.code, ["added", "removed", "toolCalls", "shell"]) &&
@@ -121,6 +121,7 @@ function consistent(w: Wrapped): boolean {
     t.total === t.input + t.output + t.cacheRead + t.cacheWrite &&
     new Set(w.sessionKeys).size === w.sessionKeys.length &&
     new Set(w.accountKeys).size === w.accountKeys.length &&
+    (w.accountKeys.length === 0 || w.accountCount === accountCountOf(w.accountKeys)) &&
     w.daysInYear === daysInYear(w.year) &&
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((m) => w.months[m] === total(w.days.filter((_, i) => new Date(Date.UTC(w.year, 0, 1 + i)).getUTCMonth() === m))) &&
     [0, 1, 2, 3, 4, 5, 6].every((d) => w.weekdays[d] === total(w.days.filter((_, i) => (new Date(Date.UTC(w.year, 0, 1 + i)).getUTCDay() + 6) % 7 === d))) &&
@@ -130,7 +131,8 @@ function consistent(w: Wrapped): boolean {
   );
 }
 
-function asWrapped(v: unknown, file: string): Wrapped {
+function asWrapped(raw: unknown, file: string): Wrapped {
+  const v = isObj(raw) && raw.accountKeys === undefined ? { ...raw, accountKeys: [] } : raw;
   if (!isWrapped(v) || !consistent(v)) throw new Error(file + " isn't a wrapped.json from this version of aiwrapped. make it again with `npx aiwrapped`.");
   return v;
 }
@@ -261,7 +263,7 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
   } finally {
     rmSync(lock, { force: true });
     locked = false;
-    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setTimeout(r, 25));
   }
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);

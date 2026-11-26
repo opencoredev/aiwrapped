@@ -1,4 +1,4 @@
-import { busiestDay, finish, longestStreak, peakOf, sourceLabels, type ModelStat, type Wrapped } from "./stats.js";
+import { accountCountOf, busiestDay, finish, longestStreak, peakOf, sourceLabels, type ModelStat, type Wrapped } from "./stats.js";
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const add = (a: number[], b: number[]) => a.map((x, i) => x + (b[i] ?? 0));
@@ -14,7 +14,10 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
     if (overlap > 0) throw new Error(overlap + " sessions show up in more than one of those files, so it looks like the same history twice. merge each machine once.");
     for (const k of w.sessionKeys) seen.add(k);
   }
-  const accountKeys = [...new Set(list.flatMap((w) => w.accountKeys))].sort();
+  const legacy = list.filter((w) => w.accountKeys.length === 0);
+  const keyed = [...new Set(list.flatMap((w) => w.accountKeys))].sort();
+  const accountKeys = legacy.length > 0 ? [] : keyed;
+  const accountCount = accountCountOf(keyed) + sum(legacy.map((w) => w.accountCount));
   const sources = list.flatMap((w, m) => w.sources.map((s) => ({ ...s, id: "m" + (m + 1) + ":" + s.id })));
   const labels = sourceLabels(sources);
   const prompts = sum(list.map((w) => w.prompts));
@@ -47,7 +50,7 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
         .map((s) => ({ ...s, label: labels.get(s.id) ?? s.label, share: activity > 0 ? (s.prompts + s.replies) / activity : 0 }))
         .sort((a, b) => b.share - a.share || a.label.localeCompare(b.label)),
       toolCount: new Set(sources.map((s) => s.tool)).size,
-      accountCount: accountKeys.length,
+      accountCount,
       accountKeys,
       prompts,
       agentPrompts: sum(list.map((w) => w.agentPrompts)),

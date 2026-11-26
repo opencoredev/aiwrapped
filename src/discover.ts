@@ -5,7 +5,7 @@ import type { Collector } from "./collector.js";
 import { exists, newestMtime, obj, str } from "./fsutil.js";
 import { claudeCodeFiles, claudeReplies, flushClaudeReplies, readClaudeCode } from "./sources/claude-code.js";
 import { codexFiles, pickCodexCopies, readCodex, recentCodexFiles } from "./sources/codex.js";
-import { probeCursor, readCursor } from "./sources/cursor.js";
+import { pickCursorCopies, probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
 import type { Source, ToolKind } from "./types.js";
 
@@ -131,7 +131,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
   const codexRecent = (await Promise.all(sources.filter((s) => s.tool === "codex").map((s) => recentCodexFiles(s.path, c.window.start)))).flat();
   const codexKeep = await pickCodexCopies(codexRecent);
   const claude = claudeReplies();
-  const cursorSeen = new Set<string>();
+  const cursorOwner = await pickCursorCopies(sources.filter((s) => s.tool === "cursor").map((s) => s.path));
   for (const s of sources) {
     let done = 0;
     const tick = () => {
@@ -140,7 +140,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     };
     if (s.tool === "claude-code") await readClaudeCode(s, c, tick, claude);
     else if (s.tool === "codex") await readCodex(s, c, tick, codexKeep);
-    else if (s.tool === "cursor") await readCursor(s, c, tick, cursorSeen);
+    else if (s.tool === "cursor") await readCursor(s, c, tick, cursorOwner);
     else {
       const b = bundles.get(s.id);
       if (b) readExport(s, b, c, tick);

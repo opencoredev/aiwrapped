@@ -102,7 +102,15 @@ export function sourceLabels(sources: { id: string; tool: ToolKind }[]): Map<str
 }
 
 export const accountKey = (tool: ToolKind, email: string | undefined): string =>
-  createHash("sha256").update("aiwrapped-account\0" + tool + "\0" + (email?.toLowerCase() ?? "")).digest("hex").slice(0, 12);
+  tool + ":" + (email ? createHash("sha256").update("aiwrapped-account\0" + tool + "\0" + email.toLowerCase()).digest("hex").slice(0, 12) : "?");
+
+export const ACCOUNT_KEY = /^(claude-code|codex|cursor|chatgpt|claude-ai):([0-9a-f]{12}|\?)$/;
+
+export function accountCountOf(keys: string[]): number {
+  const known = new Set(keys.filter((k) => !k.endsWith(":?")));
+  const toolsKnown = new Set([...known].map((k) => k.split(":")[0]));
+  return known.size + new Set(keys.filter((k) => k.endsWith(":?") && !toolsKnown.has(k.split(":")[0]))).size;
+}
 
 const top = <K>(m: Map<K, number>): [K, number][] => [...m.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
 const inc = <K>(m: Map<K, number>, k: K, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
@@ -246,7 +254,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     timeZone: opts.timeZone,
     sources: sourceStats,
     toolCount: new Set(sourceStats.map((s) => s.tool)).size,
-    accountCount: accountKeys.length,
+    accountCount: accountCountOf(accountKeys),
     accountKeys,
     prompts,
     agentPrompts,

@@ -46,12 +46,15 @@ Add extra locations with `--claude-dir`, `--codex-dir`, `--cursor-db` and `--imp
 Copy each other machine's logs into a folder, then pass the folder with `--include` (repeatable):
 
 ```bash
-mkdir -p other-box
-rsync -a -m --include='*/' --include='*.jsonl' --exclude='*' 'other-box:.claude*' 'other-box:.codex*' ./other-box/
+rsync -a -m \
+  --include='/.claude*/' --include='/.claude*/projects/' --include='/.claude*/projects/**/' --include='/.claude*/projects/**.jsonl' \
+  --include='/.codex*/' --include='/.codex*/sessions/' --include='/.codex*/sessions/**/' --include='/.codex*/sessions/**.jsonl' \
+  --include='/.codex*/archived_sessions/' --include='/.codex*/archived_sessions/**/' --include='/.codex*/archived_sessions/**.jsonl' \
+  --exclude='*' other-box: ./other-box/
 npx aiwrapped --include ./other-box
 ```
 
-That copies only the `.jsonl` logs from every `~/.claude*` and `~/.codex*` folder, keeping their paths, so no config files, keys or tokens come along. Everything is read in one pass, so a session copied to two machines counts once. Copied folders have no account info, so each tool's copies count as one account. Cursor keeps its sign-in token in the same database as its chats, so leave it out of the copy. `npx aiwrapped merge` still joins `wrapped.json` files made on each machine.
+That copies only the chat logs aiwrapped reads (Claude Code's `projects` and Codex's `sessions` from every `~/.claude*` and `~/.codex*` folder), and skips config files, keys, debug logs and history. The logs are your full chats, so anything you pasted into them comes along: keep the copy on your own machines and delete it when you're done. Everything is read in one pass, so a session copied to two machines counts once. Copied folders carry no account info, so they don't add accounts to your count. Cursor keeps its sign-in token in the same database as its chats, so leave it out. `npx aiwrapped merge` still joins `wrapped.json` files made on each machine.
 
 ## The cards
 

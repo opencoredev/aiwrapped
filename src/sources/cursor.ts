@@ -69,7 +69,35 @@ export async function probeCursor(path: string): Promise<CursorProbe> {
   }
 }
 
-export async function readCursor(source: Source, c: Collector, onFile: () => void, seen = new Set<string>()): Promise<void> {
+export async function pickCursorCopies(paths: string[]): Promise<Map<string, string>> {
+  const best = new Map<string, { path: string; bubbles: number; bytes: number }>();
+  for (const path of paths) {
+    const db = await open(path);
+    if (!db) continue;
+    try {
+      const rows = db.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'").all() as Row[];
+      const count = db.prepare("SELECT count(*) AS n, coalesce(sum(length(value)), 0) AS b FROM cursorDiskKV WHERE key LIKE ?");
+      for (const row of rows) {
+        const data = decode(row.value);
+        if (!data) continue;
+        const id = str(data.composerId) ?? row.key.slice("composerData:".length);
+        const ids = new Set([...arr(data.conversation), ...arr(data.fullConversationHeadersOnly)].map((b) => str(obj(b)?.bubbleId)).filter((b) => b !== undefined));
+        const stored = obj(count.get("bubbleId:" + id + ":%"));
+        const bubbles = Math.max(ids.size, num(stored?.n));
+        const bytes = (row.value?.length ?? 0) + num(stored?.b);
+        const cur = best.get(id);
+        if (!cur || bubbles > cur.bubbles || (bubbles === cur.bubbles && bytes > cur.bytes)) best.set(id, { path, bubbles, bytes });
+      }
+    } catch {
+      continue;
+    } finally {
+      db.close();
+    }
+  }
+  return new Map([...best].map(([id, b]) => [id, b.path]));
+}
+
+export async function readCursor(source: Source, c: Collector, onFile: () => void, owner?: Map<string, string>): Promise<void> {
   const db = await open(source.path);
   if (!db) return;
   try {
@@ -80,8 +108,7 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
       const data = decode(row.value);
       if (!data) continue;
       const id = str(data.composerId) ?? row.key.slice("composerData:".length);
-      if (seen.has(id)) continue;
-      seen.add(id);
+      if (owner && owner.get(id) !== source.path) continue;
       const created = time(data.createdAt);
       const fallbackModel = str(obj(data.modelConfig)?.modelName) ?? "cursor";
       const bubbles = new Map<string, Json>();
