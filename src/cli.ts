@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, rmSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -228,7 +228,7 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
   process.on("SIGINT", release);
   process.on("SIGTERM", release);
   try {
-    writeFileSync(lock, String(process.pid), { flag: "wx" });
+    closeSync(openSync(lock, "wx"));
     locked = true;
   } catch (e) {
     process.off("SIGINT", release);
