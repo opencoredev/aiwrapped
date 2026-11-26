@@ -356,6 +356,33 @@ describe("fourth review", () => {
     expect(c.usage.map((u) => u.input + u.output)).toEqual([3500]);
   });
   it("hides the macos /private/var/tmp alias", () => expect(projectName("/private/var/tmp/actually-scratch")).toBeNull());
+  it("treats codex tool calls and agent events as turn boundaries", async () => {
+    const search = { timestamp: "2026-10-06T10:00:02Z", type: "response_item", payload: { type: "web_search_call" } };
+    const agent = { timestamp: "2026-10-06T10:00:02Z", type: "event_msg", payload: { type: "agent_message", message: "ok" } };
+    expect(await userPrompts(codexDir("cx-web", [ev("2026-10-06T10:00:01Z"), search, item("2026-10-06T10:00:03Z")]))).toBe(2);
+    expect(await userPrompts(codexDir("cx-agent", [ev("2026-10-06T10:00:01Z"), agent, item("2026-10-06T10:00:03Z")]))).toBe(2);
+  });
+  it("pairs a codex mirror with its closest twin", async () => {
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-close", [item("2026-10-06T12:59:53Z"), item("2026-10-06T13:00:00Z"), ev("2026-10-06T13:00:01Z")])), c, () => {});
+    expect(c.messages.filter((m) => m.role === "user").map((m) => new Date(m.ts).toISOString()).sort()).toEqual(["2026-10-06T12:59:53.000Z", "2026-10-06T13:00:01.000Z"]);
+  });
+  it("starts a new codex epoch when cached input falls", async () => {
+    const tc = (t: Record<string, number>, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: t } } });
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-cache", [tc({ input_tokens: 1000, cached_input_tokens: 100, output_tokens: 50 }, "2026-10-06T10:00:01Z"), tc({ input_tokens: 1100, cached_input_tokens: 50, output_tokens: 52 }, "2026-10-06T10:00:02Z")])), c, () => {});
+    expect(c.usage.reduce((a, u) => a + u.input + u.cacheRead + u.output, 0)).toBe(2202);
+  });
+  it("counts one session split across two claude homes once", async () => {
+    const row = (uuid: string, ts: string) => ({ type: "user", uuid, sessionId: "split-session", timestamp: ts, message: { role: "user", content: "hello " + uuid } });
+    writeClaude(join(root, "cc-sess-a"), "split-session", [row("sa", "2026-10-08T12:00:00Z")]);
+    writeClaude(join(root, "cc-sess-b"), "split-session", [row("sb", "2026-10-08T12:05:00Z")]);
+    const sources = [src("claude-code", "claude-code", join(root, "cc-sess-a")), src("claude-code-2", "claude-code", join(root, "cc-sess-b"))];
+    const c = new Collector(window);
+    await collect(sources, new Map(), c, () => {});
+    const w = computeStats(c, sources, { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") });
+    expect([w.sessions, w.sessionKeys.length, new Set(w.sessionKeys).size]).toEqual([1, 1, 1]);
+  });
 });
 
 describe("stats and cards", () => {

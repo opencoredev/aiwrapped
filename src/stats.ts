@@ -125,6 +125,12 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
   let lateNight = 0;
   let weekend = 0;
 
+  const canonical = new Map<string, string>();
+  const keyOf = (session: string): string => {
+    const k = canonical.get(session) ?? sessionKey(session, sources);
+    canonical.set(session, k);
+    return k;
+  };
   for (const m of c.messages) {
     const p = clock.parts(m.ts);
     if (p.year !== opts.year) continue;
@@ -138,9 +144,9 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
       replies++;
       inc(repliesBySource, m.sourceId);
       if (m.model) inc(modelReplies, m.model);
-      const s = sessions.get(m.session) ?? { prompts: 0, replies: 0 };
+      const s = sessions.get(keyOf(m.session)) ?? { prompts: 0, replies: 0 };
       s.replies++;
-      sessions.set(m.session, s);
+      sessions.set(keyOf(m.session), s);
       continue;
     }
     if (m.byAgent) {
@@ -163,9 +169,9 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     inc(promptsBySource, m.sourceId);
     const proj = m.project ? cleanProject(m.project) : null;
     if (proj) inc(projects, proj);
-    const s = sessions.get(m.session) ?? { prompts: 0, replies: 0 };
+    const s = sessions.get(keyOf(m.session)) ?? { prompts: 0, replies: 0 };
     s.prompts++;
-    sessions.set(m.session, s);
+    sessions.set(keyOf(m.session), s);
   }
 
   const sortedDays = [...active].sort((a, b) => a - b);
@@ -241,7 +247,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     sessions: sessions.size,
     activeDays: active.size,
     activeIndexes: sortedDays,
-    sessionKeys: [...sessions.keys()].map((k) => sessionKey(k, sources)).sort(),
+    sessionKeys: [...sessions.keys()].sort(),
     daysInYear: total,
     days,
     longestStreak: streak,

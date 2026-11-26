@@ -1,6 +1,7 @@
 import { dayLabel, hourLabel } from "../clock.js";
 import { comma, compact, money } from "../format.js";
 import type { Wrapped } from "../stats.js";
+import { TOOL_LABEL, type ToolKind } from "../types.js";
 import { fit, measure, wrap, type FontKey } from "./fonts.js";
 import { CW, H, M, W, circle, doc, esc, lines, rect, seeded, text } from "./svg.js";
 
@@ -61,7 +62,7 @@ for (let d = 0; d <= 9; d++) HOLLERITH[String(d)] = [d];
 const ROWS = [12, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 function punchCard(x: number, y: number, w: number, h: number, message: string, card: string, hole: string, print: string): string {
-  const cut = 64;
+  const cut = 36;
   const cols = 40;
   const chars = upper(message).slice(0, cols).padEnd(cols, " ").split("");
   const pitchX = (w - 40) / cols;
@@ -152,8 +153,8 @@ function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: nu
       const n = w.days[idx] ?? 0;
       if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - holeH / 2, pitchX * 0.6, holeH, hot.has(idx) && n > 0 ? S : I, 'rx="3"'));
       else if (partial && idx < from) out.push('<line x1="' + (cx - pitchX * 0.28).toFixed(1) + '" y1="' + (cy + holeH * 0.32).toFixed(1) + '" x2="' + (cx + pitchX * 0.28).toFixed(1) + '" y2="' + (cy - holeH * 0.32).toFixed(1) + '" stroke="' + I + '" stroke-opacity="0.22" stroke-width="2"/>');
-      else if (idx > today) out.push(labels ? rect(cx - 6, cy - 6, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"') : rect(cx - 1.5, cy - 1.5, 3, 3, I, 'fill-opacity="0.15"'));
-      else out.push(labels ? circle(cx, cy, 5, I, 'fill-opacity="0.55"') : rect(cx - 1.5, cy - 1.5, 3, 3, I, 'fill-opacity="0.35"'));
+      else if (idx > today) out.push(labels ? rect(cx - 6, cy - 6, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"') : rect(cx - 4, cy - 4, 8, 8, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'));
+      else out.push(circle(cx, cy, labels ? 5 : 3, I, 'fill-opacity="0.55"'));
     }
   }
   return out.join("");
@@ -176,7 +177,7 @@ function punched(w: Wrapped, today: number): Frame {
       rect(M, 1696, 14, 32, I, 'rx="2"'),
       text("ACTIVE", { x: M + 28, y: 1724, size: 30, font: "mono", fill: I }),
       rect(M + 190, 1696, 14, 32, S, 'rx="2"'),
-      text("BUSIEST QUARTER OF DAYS", { x: M + 218, y: 1724, size: 30, font: "mono", fill: I }),
+      text("BUSIEST QUARTER OF PROMPT DAYS", { x: M + 218, y: 1724, size: 30, font: "mono", fill: I }),
       circle(M + 7, 1753, 5, I, 'fill-opacity="0.55"'),
       text("NO ACTIVITY", { x: M + 28, y: 1764, size: 30, font: "mono", fill: I }),
       rect(M + 290, 1747, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"'),
@@ -195,14 +196,16 @@ function prompts(w: Wrapped): Frame {
   const count = Math.min(38, Math.max(1, Math.round(w.wordsTyped / unit)));
   let x = M;
   for (let i = 0; i < count; i++) {
-    const bw = 16 + Math.floor(r() * 8);
+    const bw = Math.min(36, Math.floor((CW - 6 * (count - 1)) / count)) - Math.floor(r() * 6);
     if (x + bw > W - M) break;
-    const bh = 120 + Math.floor(r() * 90);
+    const bh = 220 + Math.floor(r() * 140);
     books.push(rect(x, 1700 - bh, bw, bh, i % 5 === 3 ? S : P, 'rx="2"'));
     x += bw + 6;
   }
+  const pasted = w.prompts > 0 && w.wordsTyped / w.prompts > 80;
   const eq = [
-    "= " + comma(w.wordsTyped) + (w.prompts > 0 && w.wordsTyped / w.prompts > 80 ? " WORDS SENT, PASTES INCLUDED" : " WORDS TYPED"),
+    "= " + comma(w.wordsTyped) + (pasted ? " WORDS SENT" : " WORDS TYPED"),
+    pasted ? "  (PASTES INCLUDED)" : "",
     "= " + (novels >= 1 ? novels.toFixed(novels >= 10 ? 0 : 1) + " NOVELS" : Math.max(1, Math.round(novels * 100)) + "% OF A NOVEL"),
     w.agentPrompts > 0 ? "+ " + big(w.agentPrompts) + " MORE SENT BY YOUR AGENTS" : "",
   ].filter(Boolean);
@@ -307,7 +310,7 @@ function models(w: Wrapped): Frame {
     body: [
       title("your ride or die", "paper"),
       lines(nameLines, { y: 400 + size * 0.75, size, font: "display", fill: I, lineHeight: size * 0.9 }),
-      text(big(first?.replies ?? 0) + " REPLIES · " + Math.round(((first?.replies ?? 0) / total) * 100) + "% OF EVERYTHING", { y: after + 90, size: 30, font: "monoBold", fill: S, tracking: 0.04 }),
+      text(big(first?.replies ?? 0) + " REPLIES · " + Math.round(((first?.replies ?? 0) / total) * 100) + "% OF ALL REPLIES", { y: after + 90, size: 30, font: "monoBold", fill: S, tracking: 0.04 }),
       hline(after + 140, I, 0.85),
       rows.join(""),
       text("SHARE OF REPLIES", { y: barY - 30, size: 26, font: "monoBold", fill: I, tracking: 0.06 }),
@@ -355,6 +358,7 @@ function vibes(w: Wrapped): Frame {
   const tiles: [string, string][] = [[big(v.please), "TIMES YOU SAID PLEASE"], [big(v.thanks), "TIMES YOU SAID THANKS"], [big(v.swears), "TIMES YOU SWORE AT IT"], fourth];
   const tw = (CW - 24) / 2;
   const th = 600;
+  const valueSize = Math.min(...tiles.map(([value]) => fit(value, "display", tw - 72, 300)));
   const body = tiles.map(([value, label], i) => {
     const x = M + (i % 2) * (tw + 24);
     const y = 420 + Math.floor(i / 2) * (th + 24);
@@ -362,7 +366,7 @@ function vibes(w: Wrapped): Frame {
     return [
       rect(x, y, tw, th, inv ? I : "none", inv ? "" : 'stroke="' + I + '" stroke-width="3"'),
       text(String(i + 1).padStart(2, "0"), { x: x + 36, y: y + 64, size: 26, font: "monoBold", fill: inv ? S : I }),
-      text(value, { x: x + 36, y: y + 380, size: fit(value, "display", tw - 72, 300), font: "display", fill: inv ? S : I }),
+      text(value, { x: x + 36, y: y + 380, size: valueSize, font: "display", fill: inv ? S : I }),
       lines(wrap(label, "monoBold", 26, tw - 72), { x: x + 36, y: y + 470, size: 26, font: "monoBold", fill: inv ? P : I, lineHeight: 36 }),
     ].join("");
   });
@@ -442,6 +446,13 @@ function roast(w: Wrapped): Frame {
   };
 }
 
+function topTool(w: Wrapped): string {
+  const byTool = new Map<ToolKind, number>();
+  for (const s of w.sources) byTool.set(s.tool, (byTool.get(s.tool) ?? 0) + s.share);
+  const best = [...byTool.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  return best ? TOOL_LABEL[best[0]] : "-";
+}
+
 function spec(w: Wrapped, today: number): Frame {
   const who = w.name ? upper(w.name) : "SPEC SHEET";
   const rows: [string, string][] = [
@@ -450,7 +461,7 @@ function spec(w: Wrapped, today: number): Frame {
     [w.tokens.total > 0 ? "TOKENS" : "WORDS TYPED", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.wordsTyped)],
     [w.cost > 0 ? "AT API PRICES, EST." : "REPLIES", w.cost > 0 ? money(w.cost) : big(w.replies)],
     ["TOP MODEL", upper(w.models[0]?.label ?? "-")],
-    ["TOP TOOL", upper(w.sources[0]?.label ?? "-")],
+    ["TOP TOOL", upper(topTool(w))],
     ["PEAK HOUR", upper(hourLabel(w.peakHour))],
     ["LINES OF CODE", w.code.added > 0 ? big(w.code.added) : "-"],
     ["CLASS", upper(w.persona.title)],
@@ -466,7 +477,14 @@ function spec(w: Wrapped, today: number): Frame {
       text(periodLabel(w), { y: 430, size: Math.min(80, fit(periodLabel(w), "serif", CW, 80)), font: "serif", fill: I }),
       hline(480, I, 0.85),
       body.join(""),
-      monthGrid(w, M, 1430, CW, 26, 16, false, today),
+      monthGrid(w, M, 1404, CW, 26, 16, false, today),
+      rect(M, 1738, 10, 26, I, 'rx="2"'),
+      text("ACTIVE", { x: M + 22, y: 1760, size: 26, font: "mono", fill: I }),
+      circle(M + 160, 1751, 4, I, 'fill-opacity="0.55"'),
+      text("NO ACTIVITY", { x: M + 174, y: 1760, size: 26, font: "mono", fill: I }),
+      rect(M + 380, 1746, 10, 10, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'),
+      text("NOT YET", { x: M + 400, y: 1760, size: 26, font: "mono", fill: I }),
+      logWindow(w).partial ? '<line x1="' + (M + 540) + '" y1="1762" x2="' + (M + 552) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("NO LOGS", { x: M + 564, y: 1760, size: 26, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }

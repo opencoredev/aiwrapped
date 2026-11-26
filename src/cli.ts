@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { buildCards, roastSquare, totalCard } from "./cards/cards.js";
 import { mergeWrapped } from "./merge.js";
 import { shareText } from "./share.js";
-import { Clock, localTimeZone } from "./clock.js";
+import { Clock, daysInYear, localTimeZone } from "./clock.js";
 import { Collector } from "./collector.js";
 import { collect, discover } from "./discover.js";
 import { comma } from "./format.js";
@@ -15,7 +15,7 @@ import { viewer } from "./html.js";
 import { promptText } from "./prompt.js";
 import { toPng } from "./render.js";
 import { SAMPLE_SOURCES, sampleCollector } from "./sample.js";
-import { computeStats, finish, type Wrapped } from "./stats.js";
+import { busiestDay, computeStats, finish, longestStreak, peakOf, type Wrapped } from "./stats.js";
 import { TOOL_LABEL, type ToolKind } from "./types.js";
 
 const HELP = `aiwrapped: your year with ai, made on your machine.
@@ -114,7 +114,13 @@ function consistent(w: Wrapped): boolean {
     [w.days, w.hours, w.weekdays, w.months].every((xs) => total(xs) === w.prompts) &&
     (idx.length === 0 || (w.firstIndex === idx[0] && w.lastIndex === idx[idx.length - 1])) &&
     t.total === t.input + t.output + t.cacheRead + t.cacheWrite &&
-    new Set(w.sessionKeys).size === w.sessionKeys.length
+    new Set(w.sessionKeys).size === w.sessionKeys.length &&
+    w.daysInYear === daysInYear(w.year) &&
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((m) => w.months[m] === total(w.days.filter((_, i) => new Date(Date.UTC(w.year, 0, 1 + i)).getUTCMonth() === m))) &&
+    [0, 1, 2, 3, 4, 5, 6].every((d) => w.weekdays[d] === total(w.days.filter((_, i) => (new Date(Date.UTC(w.year, 0, 1 + i)).getUTCDay() + 6) % 7 === d))) &&
+    JSON.stringify(w.busiestDay) === JSON.stringify(busiestDay(w.days)) &&
+    JSON.stringify(w.longestStreak) === JSON.stringify(longestStreak(idx)) &&
+    w.peakHour === peakOf(w.hours)
   );
 }
 
@@ -128,36 +134,54 @@ const OWNED_NAME = /^(\d\d-[\w-]+\.png|share\.txt|wrapped\.json|index\.html)$/;
 const digest = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
 async function regularFile(path: string): Promise<Buffer | null | "foreign"> {
-  const s = await lstat(path).catch(() => null);
-  if (!s) return null;
-  if (s.isSymbolicLink() || !s.isFile()) return "foreign";
-  return readFile(path);
+  let st;
+  try {
+    st = await lstat(path);
+  } catch (e) {
+    if (isObj(e) && e.code === "ENOENT") return null;
+    return "foreign";
+  }
+  if (st.isSymbolicLink() || !st.isFile()) return "foreign";
+  return readFile(path).catch(() => "foreign" as const);
 }
 
-async function claimOutput(out: string, files: string[]): Promise<Map<string, string>> {
-  const refuse = (what: string) => new Error(out + " already has " + what + ". pick an empty folder with --out.");
+type Owned = Map<string, string[]>;
+
+const refuse = (out: string, what: string) => new Error(out + " already has " + what + ". pick an empty folder with --out.");
+
+async function readManifest(out: string): Promise<Owned> {
   const raw = await regularFile(join(out, MANIFEST));
-  if (raw === "foreign") throw refuse("a " + MANIFEST + " aiwrapped didn't make");
-  const owned = new Map<string, string>();
-  if (raw !== null) {
-    let v: unknown;
-    try {
-      v = JSON.parse(raw.toString("utf8"));
-    } catch {
-      throw refuse("a " + MANIFEST + " aiwrapped can't read");
-    }
-    if (!isObj(v) || v.format !== MANIFEST_FORMAT || !isObj(v.files)) throw refuse("a " + MANIFEST + " from another version of aiwrapped");
-    for (const [name, hash] of Object.entries(v.files)) if (OWNED_NAME.test(name) && typeof hash === "string") owned.set(name, hash);
+  const owned: Owned = new Map();
+  if (raw === null) return owned;
+  if (raw === "foreign") throw refuse(out, "a " + MANIFEST + " aiwrapped can't read");
+  let v: unknown;
+  try {
+    v = JSON.parse(raw.toString("utf8"));
+  } catch {
+    throw refuse(out, "a " + MANIFEST + " aiwrapped can't read");
   }
-  const foreign: string[] = [];
-  for (const f of new Set([...files, ...owned.keys()])) {
-    const cur = await regularFile(join(out, f));
-    if (cur === null) continue;
-    if (cur === "foreign" || owned.get(f) !== digest(cur)) foreign.push(f);
+  if (!isObj(v) || v.format !== MANIFEST_FORMAT || !isObj(v.files)) throw refuse(out, "a " + MANIFEST + " from another version of aiwrapped");
+  for (const [name, hashes] of Object.entries(v.files)) {
+    if (!OWNED_NAME.test(name) || !Array.isArray(hashes) || hashes.length === 0 || !hashes.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) throw refuse(out, "a " + MANIFEST + " aiwrapped didn't write");
+    owned.set(name, hashes as string[]);
   }
-  if (foreign.length > 0) throw refuse("files aiwrapped didn't make, or that changed since (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + ")");
   return owned;
 }
+
+async function stillOurs(out: string, f: string, owned: Owned): Promise<boolean> {
+  const cur = await regularFile(join(out, f));
+  return cur === null || (cur !== "foreign" && (owned.get(f) ?? []).includes(digest(cur)));
+}
+
+async function claimOutput(out: string, files: string[]): Promise<Owned> {
+  const owned = await readManifest(out);
+  const foreign: string[] = [];
+  for (const f of new Set([...files, ...owned.keys()])) if (!(await stillOurs(out, f, owned))) foreign.push(f);
+  if (foreign.length > 0) throw refuse(out, "files aiwrapped didn't make, or that changed since (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + ")");
+  return owned;
+}
+
+const manifestJson = (files: Owned) => JSON.stringify({ format: MANIFEST_FORMAT, files: Object.fromEntries(files) });
 
 async function writeAtomic(path: string, data: string | Uint8Array): Promise<void> {
   const tmp = join(dirname(path), ".aiwrapped-" + randomUUID() + ".tmp");
@@ -192,9 +216,21 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
     ["index.html", viewer(w, [...slides, ...squares])],
   ];
   const owned = await claimOutput(out, outputs.map(([f]) => f));
-  for (const [f, data] of outputs) await writeAtomic(join(out, f), data);
-  await writeAtomic(join(out, MANIFEST), JSON.stringify({ format: MANIFEST_FORMAT, files: Object.fromEntries(outputs.map(([f, data]) => [f, digest(data)])) }));
-  for (const old of owned.keys()) if (!outputs.some(([f]) => f === old)) await rm(join(out, old), { force: true });
+  const next: Owned = new Map(outputs.map(([f, data]) => [f, [digest(data)]]));
+  const journal: Owned = new Map(owned);
+  for (const [f, [h]] of next) journal.set(f, [...new Set([...(owned.get(f) ?? []), h!])]);
+  await writeAtomic(join(out, MANIFEST), manifestJson(journal));
+  const changed = () => new Error(out + " changed while aiwrapped was writing. run it again, or pick an empty folder with --out.");
+  for (const [f, data] of outputs) {
+    if (!(await stillOurs(out, f, journal))) throw changed();
+    await writeAtomic(join(out, f), data);
+  }
+  for (const old of owned.keys()) {
+    if (next.has(old)) continue;
+    if (!(await stillOurs(out, old, journal))) throw changed();
+    await rm(join(out, old), { force: true });
+  }
+  await writeAtomic(join(out, MANIFEST), manifestJson(next));
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);
   log();
