@@ -43,23 +43,32 @@ function prompts(seq: Turn[]): { ts: number; text: string }[] {
   const out: { ts: number; text: string }[] = [];
   let segment: { kind: "event" | "item"; ts: number; text: string }[] = [];
   const flush = () => {
-    const pairs: { e: number; i: number; dt: number }[] = [];
-    segment.forEach((ev, e) => {
-      if (ev.kind !== "event" || !Number.isFinite(ev.ts)) return;
-      segment.forEach((it, i) => {
-        if (it.kind !== "item" || !Number.isFinite(it.ts) || it.text.trim() !== ev.text.trim()) return;
-        const dt = Math.abs(it.ts - ev.ts);
-        if (dt <= MIRROR_MS) pairs.push({ e, i, dt });
-      });
+    const groups = new Map<string, number[]>();
+    segment.forEach((r, k) => {
+      if (!Number.isFinite(r.ts)) return;
+      const key = r.text.trim();
+      groups.set(key, [...(groups.get(key) ?? []), k]);
     });
-    pairs.sort((x, y) => x.dt - y.dt || x.e - y.e || x.i - y.i);
-    const used = new Set<number>();
     const mirrored = new Set<number>();
-    for (const p of pairs) {
-      if (used.has(p.e) || used.has(p.i)) continue;
-      used.add(p.e);
-      used.add(p.i);
-      mirrored.add(p.i);
+    for (const ks of groups.values()) {
+      const rs = ks.sort((x, y) => segment[x]!.ts - segment[y]!.ts || x - y);
+      const best: { pairs: number; skew: number; take: boolean }[] = [{ pairs: 0, skew: 0, take: false }, { pairs: 0, skew: 0, take: false }];
+      for (let i = 2; i <= rs.length; i++) {
+        const skip = best[i - 1]!;
+        const x = segment[rs[i - 2]!]!;
+        const y = segment[rs[i - 1]!]!;
+        const dt = y.ts - x.ts;
+        const pair = x.kind !== y.kind && dt <= MIRROR_MS ? { pairs: best[i - 2]!.pairs + 1, skew: best[i - 2]!.skew + dt, take: true } : null;
+        best.push(pair && (pair.pairs > skip.pairs || (pair.pairs === skip.pairs && pair.skew < skip.skew)) ? pair : { ...skip, take: false });
+      }
+      for (let i = rs.length; i >= 2; ) {
+        if (best[i]!.take) {
+          const x = rs[i - 2]!;
+          const y = rs[i - 1]!;
+          mirrored.add(segment[x]!.kind === "item" ? x : y);
+          i -= 2;
+        } else i -= 1;
+      }
     }
     segment.forEach((r, k) => {
       if (!mirrored.has(k)) out.push({ ts: r.ts, text: r.text });
