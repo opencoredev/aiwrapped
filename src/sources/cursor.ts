@@ -70,11 +70,13 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
         const o = obj(b);
         if (o) bubbles.set(str(o.bubbleId) ?? "inline:" + i, o);
       });
+      const richness = (b: Json) => (str(b.text) ?? "").length + (obj(b.tokenCount) ? 1e9 : 0);
       for (const h of arr(data.fullConversationHeadersOnly)) {
         const bid = str(obj(h)?.bubbleId);
-        if (!bid || bubbles.has(bid)) continue;
+        if (!bid) continue;
         const b = decode(obj(bubble.get("bubbleId:" + id + ":" + bid))?.value);
-        if (b) bubbles.set(bid, b);
+        const inline = bubbles.get(bid);
+        if (b && (!inline || richness(b) > richness(inline))) bubbles.set(bid, b);
       }
       for (const b of bubbles.values()) {
         const ts = Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : created;

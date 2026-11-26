@@ -27,16 +27,17 @@ interface Totals { input: number; cached: number; output: number }
 
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
-function totals(v: unknown): Totals | null {
+function totals(v: unknown, prev: Totals): Totals | null {
   const t = obj(v);
   const input = count(t?.input_tokens);
   const output = count(t?.output_tokens);
   if (input === null || output === null) return null;
-  return { input, output, cached: count(t?.cached_input_tokens) ?? 0 };
+  return { input, output, cached: count(t?.cached_input_tokens) ?? prev.cached };
 }
 
 async function sessionId(file: string): Promise<string> {
-  const rl = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
+  const input = createReadStream(file, { encoding: "utf8" });
+  const rl = createInterface({ input, crlfDelay: Infinity });
   let seen = 0;
   try {
     for await (const line of rl) {
@@ -46,11 +47,12 @@ async function sessionId(file: string): Promise<string> {
     }
   } finally {
     rl.close();
+    input.destroy();
   }
   return file;
 }
 
-async function pickCopies(files: string[]): Promise<string[]> {
+export async function pickCodexCopies(files: string[]): Promise<Set<string>> {
   const best = new Map<string, { file: string; size: number }>();
   await pool(files, 8, async (file) => {
     const s = await stat(file).catch(() => null);
@@ -59,19 +61,23 @@ async function pickCopies(files: string[]): Promise<string[]> {
     const cur = best.get(id);
     if (!cur || s.size > cur.size || (s.size === cur.size && file < cur.file)) best.set(id, { file, size: s.size });
   });
-  return [...best.values()].map((b) => b.file).sort();
+  return new Set([...best.values()].map((b) => b.file));
 }
 
-export async function readCodex(source: Source, c: Collector, onFile: () => void): Promise<void> {
-  const all = await codexFiles(source.path);
-  const recent: string[] = [];
-  for (const f of all) {
+export async function recentCodexFiles(dir: string, since: number): Promise<string[]> {
+  const out: string[] = [];
+  for (const f of await codexFiles(dir)) {
     const s = await stat(f).catch(() => null);
-    if (s && s.mtimeMs >= c.window.start) recent.push(f);
-    else onFile();
+    if (s && s.mtimeMs >= since) out.push(f);
   }
-  const files = await pickCopies(recent);
-  for (let i = files.length; i < recent.length; i++) onFile();
+  return out;
+}
+
+export async function readCodex(source: Source, c: Collector, onFile: () => void, allowed?: Set<string>): Promise<void> {
+  const all = await codexFiles(source.path);
+  const keep = allowed ?? (await pickCodexCopies(await recentCodexFiles(source.path, c.window.start)));
+  const files = all.filter((f) => keep.has(f));
+  for (let i = files.length; i < all.length; i++) onFile();
   await pool(files, 6, async (file) => {
     onFile();
     let session = basename(file);
@@ -103,7 +109,7 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
           if (!isInjected(text)) events.push({ ts, text });
         }
         if (p.type === "token_count") {
-          const now = totals(obj(p.info)?.total_token_usage);
+          const now = totals(obj(p.info)?.total_token_usage, prev);
           if (!now) return;
           if (now.input < prev.input && now.output < prev.output) prev = { input: 0, cached: 0, output: 0 };
           if (now.input < prev.input || now.output < prev.output) return;
@@ -134,8 +140,16 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         }
       }
     });
-    const seen = new Set(events.map((e) => e.text.trim()));
-    const prompts = [...events, ...items.filter((i) => !seen.has(i.text.trim()))];
+    const mirrored = new Map<string, number>();
+    for (const e of events) mirrored.set(e.text.trim(), (mirrored.get(e.text.trim()) ?? 0) + 1);
+    const prompts = [
+      ...events,
+      ...items.filter((i) => {
+        const n = mirrored.get(i.text.trim()) ?? 0;
+        if (n > 0) mirrored.set(i.text.trim(), n - 1);
+        return n === 0;
+      }),
+    ];
     for (const u of prompts) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
   });
 }

@@ -220,6 +220,26 @@ describe("edge cases from review", () => {
   });
 });
 
+describe("second review", () => {
+  it("counts a codex session copied into two homes once", async () => {
+    const rows = (extra: boolean) => [
+      { timestamp: "2026-09-01T10:00:00Z", type: "session_meta", payload: { id: "shared-1" } },
+      { timestamp: "2026-09-01T10:00:01Z", type: "event_msg", payload: { type: "user_message", message: "continue" } },
+      ...(extra ? [{ timestamp: "2026-09-02T10:00:01Z", type: "event_msg", payload: { type: "user_message", message: "continue" } }] : []),
+    ];
+    for (const [dir, extra] of [["codex-a", false], ["codex-b", true]] as const) {
+      const d = join(root, dir, "sessions", "2026", "09", "01");
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "rollout-x.jsonl"), jsonl(rows(extra)));
+    }
+    const found = await discover({ claudeDirs: [], codexDirs: [join(root, "codex-a"), join(root, "codex-b")], cursorDbs: [], imports: [] });
+    const sources = found.sources.filter((s) => s.path.includes("codex-"));
+    const c = new Collector(window);
+    await collect(sources, found.bundles, c, () => {});
+    expect(c.messages.filter((m) => m.role === "user")).toHaveLength(2);
+  });
+});
+
 describe("stats and cards", () => {
   it("is deterministic", async () => {
     const a = (await run()).w;
@@ -239,6 +259,7 @@ describe("stats and cards", () => {
     expect(m.activeDays).toBe(new Set([...a.activeIndexes, ...b.activeIndexes]).size);
     expect(m.sources.map((s) => s.label).sort()).toEqual(["chatgpt", "claude code", "codex", "cursor"]);
     expect(() => mergeWrapped([a, a], { roast: false, now: 0, name: null })).toThrow(/same history/);
+    expect(() => mergeWrapped([a, { ...a, sources: [...a.sources].reverse() }], { roast: false, now: 0, name: null })).toThrow(/same history/);
     expect(() => mergeWrapped([a, { ...b, timeZone: "UTC" }], { roast: false, now: 0, name: null })).toThrow(/time zone/);
   });
   it("escapes the name in the viewer", async () => {

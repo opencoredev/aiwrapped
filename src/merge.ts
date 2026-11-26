@@ -8,8 +8,12 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
   if (!first) throw new Error("nothing to merge");
   if (list.some((w) => w.year !== first.year)) throw new Error("every wrapped.json must be from the same year");
   if (list.some((w) => w.timeZone !== first.timeZone)) throw new Error("every wrapped.json must use the same time zone. re-run each machine with --tz " + first.timeZone);
-  const prints = list.map((w) => JSON.stringify([w.sources.map((s) => [s.tool, s.prompts, s.replies]), w.tokens, w.days]));
-  if (new Set(prints).size < prints.length) throw new Error("two of those files are the same history. merge each machine once.");
+  const seen = new Set<string>();
+  for (const w of list) {
+    const overlap = w.sessionKeys.filter((k) => seen.has(k)).length;
+    if (overlap > 0) throw new Error(overlap + " sessions show up in more than one of those files, so it looks like the same history twice. merge each machine once.");
+    for (const k of w.sessionKeys) seen.add(k);
+  }
   const sources = list.flatMap((w, m) => w.sources.map((s) => ({ ...s, id: "m" + (m + 1) + ":" + s.id })));
   const labels = sourceLabels(sources);
   const prompts = sum(list.map((w) => w.prompts));
@@ -49,6 +53,7 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
       sessions: sum(list.map((w) => w.sessions)),
       activeDays: active.length,
       activeIndexes: active,
+      sessionKeys: [...seen].sort(),
       daysInYear: first.daysInYear,
       days,
       longestStreak: longestStreak(active),

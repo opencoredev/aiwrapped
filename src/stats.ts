@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { Clock, dayIndex, daysInYear } from "./clock.js";
 import type { Collector } from "./collector.js";
 import { costOf, modelLabel } from "./pricing.js";
-import { pickPersona, pickRoasts, type Persona } from "./persona.js";
+import { pickPersona, pickRoasts, type Persona, type Roast } from "./persona.js";
 import { TOOL_LABEL, type Source, type ToolKind } from "./types.js";
 
 export interface SourceStat { id: string; tool: ToolKind; label: string; prompts: number; replies: number; share: number }
@@ -20,6 +21,7 @@ export interface Wrapped {
   sessions: number;
   activeDays: number;
   activeIndexes: number[];
+  sessionKeys: string[];
   daysInYear: number;
   days: number[];
   longestStreak: { days: number; from: number; to: number };
@@ -46,7 +48,7 @@ export interface Wrapped {
   projects: { name: string; prompts: number }[];
   longestSession: { prompts: number; replies: number };
   persona: Persona;
-  roasts: string[];
+  roasts: Roast[];
 }
 
 export function cleanProject(name: string): string | null {
@@ -56,11 +58,17 @@ export function cleanProject(name: string): string | null {
     .replace(/[-_]?[0-9a-f]{6,}(?=$)/i, "")
     .replace(/^(t3|tmp|temp|scratch|worktree|wt)$/i, "")
     .replace(/^https?-.*/i, "");
-  if (n.length < 2 || /^[0-9a-f-]+$/i.test(n) || n === basenameOfHome || n.split(/[-_ ]+/).length >= 5) return null;
+  if (n.length < 2 || /^[0-9a-f-]+$/i.test(n) || n === basenameOfHome) return null;
   return n.length > 40 ? n.slice(0, 40) : n;
 }
 
 const basenameOfHome = (process.env.HOME ?? process.env.USERPROFILE ?? "").split(/[\\/]/).pop() ?? "";
+
+export function sessionKey(session: string, sources: { id: string; tool: ToolKind }[]): string {
+  const src = sources.find((s) => session.startsWith(s.id + ":"));
+  const raw = src ? src.tool + ":" + session.slice(src.id.length + 1) : session;
+  return createHash("sha256").update(raw).digest("hex").slice(0, 12);
+}
 
 export function longestStreak(sortedDays: number[]): { days: number; from: number; to: number } {
   let streak = { days: 0, from: 0, to: 0 };
@@ -233,6 +241,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     sessions: sessions.size,
     activeDays: active.size,
     activeIndexes: sortedDays,
+    sessionKeys: [...sessions.keys()].map((k) => sessionKey(k, sources)).sort(),
     daysInYear: total,
     days,
     longestStreak: streak,

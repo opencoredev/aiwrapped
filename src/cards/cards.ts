@@ -95,9 +95,9 @@ function cover(w: Wrapped): Frame {
     sheet: "ink",
     body: [
       text(year, { y: 640, size: fit(year, "display", CW, 620, -0.01), font: "display", fill: P, tracking: -0.01 }),
-      text("your year with ai,", { y: 790, size: 112, font: "serif", fill: S }),
+      text(logWindow(w).partial ? comma(w.activeDays) + (w.activeDays === 1 ? " day" : " days") + " with ai," : "your year with ai,", { y: 790, size: 112, font: "serif", fill: S }),
       text("punched in.", { y: 900, size: 112, font: "serif", fill: S }),
-      text(coverLine(w), { y: 990, size: Math.min(28, fit(coverLine(w), "mono", CW, 28, 0.04)), font: "mono", fill: P, opacity: 0.8, tracking: 0.04 }),
+      text(windowNote(w) || coverLine(w), { y: 990, size: Math.min(28, fit(coverLine(w), "mono", CW, 28, 0.04)), font: "mono", fill: P, opacity: 0.8, tracking: 0.04 }),
       punchCard(M, 1080, CW, 620, msg, P, I, I),
     ].join(""),
   };
@@ -115,7 +115,7 @@ function receipts(w: Wrapped): Frame {
       i < 2 ? hline(y + 390, I, 0.85) : "",
     ].join("");
   });
-  return { sheet: "signal", body: title("the receipts.", "signal") + body.join("") };
+  return { sheet: "signal", body: title("the receipts.", "signal") + (windowNote(w) ? text(windowNote(w), { x: W - M, y: 300, size: 24, font: "monoBold", fill: I, anchor: "end", tracking: 0.04 }) : "") + body.join("") };
 }
 
 export function logWindow(w: Wrapped): { from: number; partial: boolean } {
@@ -127,6 +127,10 @@ export function periodLabel(w: Wrapped): string {
   const { partial } = logWindow(w);
   const who = w.name ? w.name.toLowerCase() + "'s" : "my";
   return partial ? who + " ai logs, " + dayLabel(w.year, w.firstIndex) + " to " + dayLabel(w.year, w.lastIndex) : who + " " + w.year + " with ai";
+}
+
+function windowNote(w: Wrapped): string {
+  return logWindow(w).partial ? upper(dayLabel(w.year, w.firstIndex) + " to " + dayLabel(w.year, w.lastIndex)) + " · LOCAL LOGS ONLY" : "";
 }
 
 function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: number, holeH: number, labels: boolean, today: number): string {
@@ -161,6 +165,7 @@ function punched(w: Wrapped, today: number): Frame {
     sheet: "paper",
     body: [
       title("your year, punched.", "paper"),
+      windowNote(w) ? text(windowNote(w), { y: 360, size: 26, font: "monoBold", fill: S, tracking: 0.04 }) : "",
       text(value, { y: 560, size: fit(value, "display", CW * 0.45, 260), font: "display", fill: I }),
       text("DAYS WITH AI", { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 470, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
       text("LONGEST STREAK " + w.longestStreak.days, { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 520, size: 30, font: "mono", fill: I, tracking: 0.06 }),
@@ -188,6 +193,7 @@ function prompts(w: Wrapped): Frame {
   let x = M;
   for (let i = 0; i < count; i++) {
     const bw = 16 + Math.floor(r() * 8);
+    if (x + bw > W - M) break;
     const bh = 120 + Math.floor(r() * 90);
     books.push(rect(x, 1700 - bh, bw, bh, i % 5 === 3 ? S : P, 'rx="2"'));
     x += bw + 6;
@@ -260,7 +266,12 @@ function tools(w: Wrapped): Frame {
       text(big(s.prompts) + " PROMPTS · " + big(s.replies) + " REPLIES", { y: y + 112, size: 26, font: "mono", fill: P, opacity: 0.7 }),
     ].join("");
   });
-  return { sheet: "ink", body: title("where it happened", "ink") + text(head, { y: 500, size: fit(head, "display", CW, 170), font: "display", fill: P }) + rows.join("") };
+  const ratio = w.prompts > 0 ? Math.round(w.replies / w.prompts) : 0;
+  const bottomY = 680 + Math.min(5, w.sources.length) * 200 + 60;
+  const extra = w.sources.length <= 3 && ratio >= 2
+    ? hline(bottomY, P, 0.4) + text(ratio + "×", { y: bottomY + 300, size: 300, font: "display", fill: S }) + lines(wrap("replies from your ai for every prompt you sent.", "serif", 64, CW - measure(ratio + "×", "display", 300) - 40), { x: M + measure(ratio + "×", "display", 300) + 40, y: bottomY + 150, size: 64, font: "serif", fill: P, lineHeight: 72 })
+    : "";
+  return { sheet: "ink", body: title("where it happened", "ink") + text(head, { y: 500, size: fit(head, "display", CW, 170), font: "display", fill: P }) + text("SHARE OF ALL MESSAGES, YOUR PROMPTS + AI REPLIES", { y: 580, size: 24, font: "mono", fill: P, opacity: 0.7, tracking: 0.04 }) + rows.join("") + extra };
 }
 
 function models(w: Wrapped): Frame {
@@ -404,16 +415,27 @@ function persona(w: Wrapped): Frame {
 }
 
 function roast(w: Wrapped): Frame {
-  let y = 640;
-  const items = w.roasts.map((r, i) => {
-    const ls = wrap(r, "bold", 76, CW);
-    const out = text("FINDING " + String(i + 1).padStart(2, "0"), { y, size: 28, font: "monoBold", fill: S, tracking: 0.1 }) + lines(ls, { y: y + 84, size: 76, font: "bold", fill: P, lineHeight: 80 });
-    y += 84 + ls.length * 80 + 70;
+  const [lead, ...rest] = w.roasts;
+  if (!lead) return { sheet: "ink", body: "" };
+  const leadLines = wrap(lead.line, "bold", 76, CW);
+  let y = 760 + 300 + leadLines.length * 80 + 90;
+  const items = rest.map((r, i) => {
+    const ls = wrap(r.stat + " " + r.line, "bold", 58, CW);
+    const out = text("FINDING " + String(i + 2).padStart(2, "0"), { y, size: 26, font: "monoBold", fill: S, tracking: 0.1 }) + lines(ls, { y: y + 66, size: 58, font: "bold", fill: P, lineHeight: 62, opacity: 0.9 });
+    y += 66 + ls.length * 62 + 56;
     return out;
   });
   return {
     sheet: "ink",
-    body: text("INCIDENT REPORT " + serial(w), { y: 260, size: 30, font: "monoBold", fill: S, tracking: 0.08 }) + title("we need to talk.", "ink", 400, 130) + hline(500, P, 0.85) + items.join(""),
+    body: [
+      text("INCIDENT REPORT " + serial(w), { y: 260, size: 30, font: "monoBold", fill: S, tracking: 0.08 }),
+      title("we need to talk.", "ink", 400, 130),
+      hline(500, P, 0.85),
+      text("FINDING 01", { y: 600, size: 28, font: "monoBold", fill: S, tracking: 0.1 }),
+      text(lead.stat, { y: 900, size: fit(lead.stat, "display", CW, 330, -0.01), font: "display", fill: S, tracking: -0.01 }),
+      lines(leadLines, { y: 1000, size: 76, font: "bold", fill: P, lineHeight: 80 }),
+      items.join(""),
+    ].join(""),
   };
 }
 
@@ -457,15 +479,26 @@ export function totalCard(w: Wrapped): Card {
     [w.tokens.total > 0 ? "TOKENS" : "REPLIES", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.replies)],
   ];
   const colW = CW / 3;
-  const row = stats.map(([label, value], i) => text(label, { x: M + i * colW, y: 650, size: 26, font: "monoBold", fill: P, opacity: 0.7, tracking: 0.06 }) + text(value, { x: M + i * colW, y: 748, size: fit(value, "display", colW - 30, 110), font: "display", fill: P }));
+  const row = stats.map(([label, value], i) => text(label, { x: M + i * colW, y: 640, size: 28, font: "monoBold", fill: P, opacity: 0.8, tracking: 0.06 }) + text(value, { x: M + i * colW, y: 738, size: fit(value, "display", colW - 30, 110), font: "display", fill: P }));
+  const byTool = new Map<string, number>();
+  for (const s of w.sources) {
+    const name = upper(s.label.replace(/ #\d+$/, ""));
+    byTool.set(name, (byTool.get(name) ?? 0) + s.share);
+  }
+  const toolRows = [...byTool.entries()].sort((a, b) => b[1] - a[1]);
   let x = M;
-  const strip = w.sources.map((s, i) => {
-    const bw = Math.max(8, CW * s.share);
-    const seg = rect(x, 790, Math.min(bw, W - M - x) - (i < w.sources.length - 1 ? 4 : 0), 44, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"');
+  const strip = toolRows.map(([, share], i) => {
+    const bw = Math.max(8, CW * share);
+    const seg = rect(x, 790, Math.min(bw, W - M - x) - (i < toolRows.length - 1 ? 4 : 0), 40, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"');
     x += bw;
     return seg;
   });
-  const legend = w.toolCount + (w.toolCount === 1 ? " TOOL, " : " TOOLS, ") + w.accountCount + (w.accountCount === 1 ? " ACCOUNT: " : " ACCOUNTS: ") + w.sources.slice(0, 3).map((s) => upper(s.label) + " " + Math.round(s.share * 100) + "%").join(" · ") + (w.sources.length > 3 ? " +" + (w.sources.length - 3) : "");
+  const shown = toolRows.slice(0, 4);
+  const list = shown.map(([name, share], i) => {
+    const cx = M + (i % 2) * (CW / 2 + 12);
+    const cy = 874 + Math.floor(i / 2) * 42;
+    return rect(cx, cy - 22, 22, 22, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"') + text(name + " " + Math.round(share * 100) + "%", { x: cx + 36, y: cy, size: Math.min(30, fit(name + " 100%", "monoBold", CW / 2 - 60, 30)), font: "monoBold", fill: P });
+  });
   const body = [
     rect(36, 36, W - 72, side - 72, "none", 'stroke="' + P + '" stroke-opacity="0.85" stroke-width="3"'),
     text("AI WRAPPED / " + w.year, { y: 112, size: 28, font: "monoBold", fill: P, tracking: 0.08 }),
@@ -476,11 +509,12 @@ export function totalCard(w: Wrapped): Card {
     text(hero, { y: 540, size: fit(hero, "display", CW, 220, -0.01), font: "display", fill: S, tracking: -0.01 }),
     hline(594, P, 0.4),
     row.join(""),
+    text("SHARE OF MESSAGES · " + w.accountCount + (w.accountCount === 1 ? " ACCOUNT" : " ACCOUNTS"), { y: 774, size: 24, font: "mono", fill: P, opacity: 0.75, tracking: 0.04 }),
     strip.join(""),
-    text(legend, { y: 878, size: Math.min(24, fit(legend, "mono", CW, 24)), font: "mono", fill: P, opacity: 0.8 }),
-    hline(side - 138, P, 0.85),
-    text("$ npx aiwrapped", { y: side - 84, size: 28, font: "monoBold", fill: P }),
-    text("made locally. 0 bytes uploaded.", { x: W - M, y: side - 84, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
+    list.join(""),
+    hline(side - 128, P, 0.85),
+    text("$ npx aiwrapped", { y: side - 78, size: 28, font: "monoBold", fill: P }),
+    text("made locally. 0 bytes uploaded.", { x: W - M, y: side - 78, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
   ].join("");
   return { slug: "total-square", title: "the total, for x", svg: doc(I, body, side) };
 }

@@ -47,9 +47,12 @@ export function countPatchLines(patch: string): { added: number; removed: number
 
 export const lineCount = (s: unknown): number => (typeof s === "string" && s.length > 0 ? s.split("\n").length - (s.endsWith("\n") ? 1 : 0) : 0);
 
+const SCRATCH = new Set(["scratch", "tmp", "temp", ".tmp", ".trash"]);
+
 export function projectName(cwd: string | undefined): string | null {
   if (!cwd) return null;
   const parts = cwd.split(/[\\/]+/).filter(Boolean);
+  if (parts.some((p) => SCRATCH.has(p.toLowerCase()))) return null;
   const last = parts[parts.length - 1];
   return last && !/^[A-Za-z]:$/.test(last) ? last : null;
 }

@@ -3,7 +3,8 @@ import { join } from "node:path";
 import type { Collector } from "../collector.js";
 import { arr, forEachLine, num, obj, parseJson, pool, str, time, walk, type Json } from "../fsutil.js";
 import { isAgentSent, isInjected, lineCount, projectName } from "../text.js";
-import type { Source } from "../types.js";
+import { analyze } from "../text.js";
+import type { Source, TextCounts } from "../types.js";
 
 export const claudeCodeFiles = (dir: string): Promise<string[]> => walk(join(dir, "projects"), (n) => n.endsWith(".jsonl"));
 
@@ -20,17 +21,17 @@ function userText(content: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-interface Reply { ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: string[] }
+interface Reply { ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: Set<string>; counts: TextCounts }
 
 const usageTotal = (u: Json) => num(u.input_tokens) + num(u.output_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
 
 export async function readClaudeCode(source: Source, c: Collector, onFile: () => void): Promise<void> {
   const files = await claudeCodeFiles(source.path);
+  const replies = new Map<string, Reply>();
   await pool(files, 6, async (file) => {
     const s = await stat(file).catch(() => null);
     onFile();
     if (!s || s.mtimeMs < c.window.start) return;
-    const replies = new Map<string, Reply>();
     await forEachLine(file, (line) => {
       if (!ROLE_LINE.test(line)) return;
       const o = obj(parseJson(line));
@@ -54,7 +55,8 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       const model = str(msg.model);
       if (!model || model === "<synthetic>") return;
       const id = str(msg.id) ?? uuid ?? file + ts;
-      const reply = replies.get(id) ?? { ts, session, byAgent: sidechain, model, project, usage: null, text: [] };
+      const reply = replies.get(id) ?? { ts, session, byAgent: sidechain, model, project, usage: null, text: new Set<string>(), counts: analyze("", "assistant") };
+      if (ts < reply.ts) reply.ts = ts;
       const usage = obj(msg.usage);
       if (usage && (!reply.usage || usageTotal(usage) >= usageTotal(reply.usage))) reply.usage = usage;
       for (const b of arr(msg.content)) {
@@ -62,7 +64,12 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
         if (!block) continue;
         if (block.type === "text") {
           const t = str(block.text) ?? "";
-          if (t && !reply.text.includes(t)) reply.text.push(t);
+          const key = t.length + ":" + t.slice(0, 48) + t.slice(-16);
+          if (t && !reply.text.has(key)) {
+            reply.text.add(key);
+            const k = analyze(t, "assistant");
+            reply.counts = { ...reply.counts, words: reply.counts.words + k.words, absolutelyRight: reply.counts.absolutelyRight + k.absolutelyRight, apologies: reply.counts.apologies + k.apologies };
+          }
         }
         if (block.type !== "tool_use") continue;
         const toolId = str(block.id);
@@ -81,10 +88,10 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       }
       replies.set(id, reply);
     });
-    for (const [id, r] of replies) {
-      if (!c.once("ccm:" + source.id + ":" + id)) continue;
-      c.message(source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: r.text.join("\n"), model: r.model, project: r.project });
-      if (r.usage) c.addUsage(source, { ts: r.ts, model: r.model, input: num(r.usage.input_tokens), output: num(r.usage.output_tokens), cacheRead: num(r.usage.cache_read_input_tokens), cacheWrite: num(r.usage.cache_creation_input_tokens) });
-    }
   });
+  for (const [id, r] of [...replies.entries()].sort((a, b) => a[1].ts - b[1].ts || a[0].localeCompare(b[0]))) {
+    if (!c.once("ccm:" + id)) continue;
+    c.message(source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: "", counts: r.counts, model: r.model, project: r.project });
+    if (r.usage) c.addUsage(source, { ts: r.ts, model: r.model, input: num(r.usage.input_tokens), output: num(r.usage.output_tokens), cacheRead: num(r.usage.cache_read_input_tokens), cacheWrite: num(r.usage.cache_creation_input_tokens) });
+  }
 }

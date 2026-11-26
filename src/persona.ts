@@ -29,25 +29,26 @@ export function pickPersona(w: Base, now: number): Persona {
   return { key: best.r.key, title: best.r.title, line: best.r.line, traits };
 }
 
-interface Roast { score: number; text: string }
+export interface Roast { stat: string; line: string }
 
-export function pickRoasts(w: Base): string[] {
-  const r: Roast[] = [];
-  const add = (score: number, text: string) => {
-    if (score > 0) r.push({ score, text });
+export function pickRoasts(w: Base): Roast[] {
+  const r: (Roast & { score: number })[] = [];
+  const add = (score: number, stat: string, line: string) => {
+    if (score > 0 && Number.isFinite(score)) r.push({ score, stat, line });
   };
   const v = w.vibes;
-  add(v.absolutelyRight / 20, `your ai told you "you're absolutely right" ${compact(v.absolutelyRight)} times. you were not.`);
-  add(v.broken / 15, `you typed some version of "still not working" ${compact(v.broken)} times.`);
-  add(v.swears / 25, `you swore at a computer ${compact(v.swears)} times. it did not care.`);
-  add(v.caps / 10, `you yelled in all caps ${compact(v.caps)} times.`);
-  add(w.lateNightPct / 15, `${w.lateNightPct}% of your prompts came after midnight. go to bed.`);
-  add(w.cost / 800, `you burned ${money(w.cost)} of compute at api prices. your landlord would like a word.`);
-  if (w.prompts > 100 && w.avgPromptWords > 0 && w.avgPromptWords < 12) add(12 / w.avgPromptWords, `your average prompt was ${w.avgPromptWords} words. "fix it" is not a spec.`);
-  if (w.prompts > 200) add(v.please === 0 ? 2 : w.prompts / Math.max(1, v.please) / 80, v.please === 0 ? "you said please zero times. when the robots take over, you go first." : `you said please ${compact(v.please)} times in ${compact(w.prompts)} prompts. noted.`);
-  add(w.prompts > 0 ? w.agentPrompts / w.prompts : 0, `your agents messaged each other ${compact(w.agentPrompts)} times. you're middle management now.`);
-  add(w.busiestDay.count / 250, `on ${dayLabel(w.year, w.busiestDay.index)} you sent ${compact(w.busiestDay.count)} prompts. what happened.`);
-  add(w.longestStreak.days / 30, `${w.longestStreak.days} days in a row. touch grass.`);
-  add(w.code.removed > 0 ? w.code.removed / Math.max(1, w.code.added) / 0.6 : 0, `your agents deleted ${compact(w.code.removed)} lines. some of them were yours.`);
-  return r.sort((a, b) => b.score - a.score || a.text.localeCompare(b.text)).slice(0, 3).map((x) => x.text);
+  add(v.absolutelyRight / 20, compact(v.absolutelyRight) + "×", 'your ai told you "you\'re absolutely right." you were not.');
+  add(v.broken / 15, compact(v.broken) + "×", 'you typed some version of "still not working."');
+  add(v.swears / 25, compact(v.swears) + "×", "you swore at a computer. it did not care.");
+  add(v.caps / 10, compact(v.caps) + "×", "you yelled at it in all caps.");
+  add(w.lateNightPct / 15, w.lateNightPct + "%", "of your prompts came after midnight. go to bed.");
+  add(w.cost / 800, money(w.cost), "is what this would cost at api prices. your landlord would like a word.");
+  if (w.prompts > 100 && w.avgPromptWords > 0 && w.avgPromptWords < 12) add(12 / w.avgPromptWords, w.avgPromptWords + " words", 'was your average prompt. "fix it" is not a spec.');
+  if (w.prompts > 200 && v.please === 0) add(2, "0", "times you said please. when the robots take over, you go first.");
+  else if (w.prompts > 200) add(w.prompts / Math.max(1, v.please) / 80, compact(v.please), "pleases in " + compact(w.prompts) + " prompts. noted.");
+  add(w.prompts > 0 ? w.agentPrompts / w.prompts : 0, compact(w.agentPrompts), "messages your agents sent each other. you're middle management now.");
+  add(w.busiestDay.count / 250, compact(w.busiestDay.count), "prompts on " + dayLabel(w.year, w.busiestDay.index) + ". what happened.");
+  add(w.longestStreak.days / 30, w.longestStreak.days + " days", "in a row. touch grass.");
+  add(w.code.removed > 0 ? w.code.removed / Math.max(1, w.code.added) / 0.6 : 0, compact(w.code.removed), "lines your agents deleted. some of them were yours.");
+  return r.sort((a, b) => b.score - a.score || a.line.localeCompare(b.line)).slice(0, 3).map(({ stat, line }) => ({ stat, line }));
 }
