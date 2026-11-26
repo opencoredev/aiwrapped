@@ -584,7 +584,7 @@ describe("copies of one session", () => {
     const rows = codexRows("same-2", ["2026-04-01T12:00:00Z"]);
     const fresh = codexHome("cx-fresh", "fresh@x.dev", rows);
     const stale = codexHome("cx-stale", "stale@x.dev", rows);
-    const old = new Date("2024-01-01T00:00:00Z");
+    const old = new Date("2026-04-02T00:00:00Z");
     utimesSync(stale.file, old, old);
     const w = await collectCodex([fresh.dir, stale.dir]);
     expect([w.prompts, w.accountCount]).toEqual([1, 2]);
@@ -608,6 +608,31 @@ describe("copies of one session", () => {
     for (const dirs of [[meta.dir, real.dir], [real.dir, meta.dir]]) {
       const w = await collectCodex(dirs);
       expect([w.prompts, w.tokens.total]).toEqual([1, 8000]);
+    }
+  });
+  it("never reads a codex rollout last written before the year", async () => {
+    const home = codexHome("cx-gate-mtime", "g@x.dev", codexRows("same-7", ["2026-06-03T12:00:00Z"]));
+    const before = new Date("2025-12-01T00:00:00Z");
+    utimesSync(home.file, before, before);
+    expect((await collectCodex([home.dir])).prompts).toBe(0);
+  });
+  it("never reads a codex rollout started after the year, allowing for its local clock", async () => {
+    const home = codexHome("cx-gate-name", "n@x.dev", []);
+    const d = join(home.dir, "sessions", "2027", "01", "01");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "rollout-2027-03-01T10-00-00-late.jsonl"), jsonl(codexRows("late-1", ["2026-06-04T12:00:00Z"])));
+    writeFileSync(join(d, "rollout-2027-01-01T05-00-00-edge.jsonl"), jsonl(codexRows("edge-1", ["2027-01-01T04:00:00Z"])));
+    expect((await collectCodex([home.dir])).prompts).toBe(1);
+  });
+  it("breaks a codex tie with the copy that has more records", async () => {
+    const at = (s: number) => "2026-06-05T12:00:0" + s + "Z";
+    const prefix = [{ timestamp: at(0), type: "session_meta", payload: { id: "same-8" } }, { timestamp: at(1), type: "event_msg", payload: { type: "user_message", message: "patch it" } }];
+    const patch = { timestamp: at(2), type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Update File: a.ts\n@@\n+new\n*** End Patch" } };
+    const short = codexHome("cx-tie-a", "t@x.dev", prefix);
+    const long = codexHome("cx-tie-b", "t@x.dev", [...prefix, patch]);
+    for (const dirs of [[short.dir, long.dir], [long.dir, short.dir]]) {
+      const w = await collectCodex(dirs);
+      expect([w.prompts, w.code.toolCalls, w.code.added]).toEqual([1, 1, 1]);
     }
   });
   it("skips an unreadable codex rollout", async () => {
@@ -680,6 +705,39 @@ describe("copies of one session", () => {
     const inactive = composer("cur-model-a", "model", { createdAt: old.createdAt, modelConfig: { modelName: "claude-opus-4.1" }, conversation: [old, { bubbleId: "r0", type: 2, text: "then" }] });
     const active = composer("cur-model-b", "model", { createdAt: old.createdAt, modelConfig: { modelName: "gpt-5-mini" }, conversation: [old, { bubbleId: "r0", type: 2, text: "then" }, current, reply] });
     for (const order of [[inactive, active], [active, inactive]]) expect(await cursorRun(order)).toMatchObject({ prompts: 1, replies: 1, models: ["gpt-5-mini"] });
+  });
+  const readOne = async (db: string) => {
+    const c = new Collector(window);
+    await readCursor({ id: "cursor", tool: "cursor", account: "x", path: db, files: 0, lastActive: null }, c, () => {});
+    return [c.messages.filter((m) => m.role === "user").length, c.messages.filter((m) => m.role === "assistant").length, c.usage.reduce((n, u) => n + u.input + u.output, 0)];
+  };
+  it("orders a mixed-format cursor chat by its headers, not its inline cache", async () => {
+    const u1 = { type: 1, text: "new", createdAt: Date.parse("2026-01-05T16:00:00Z") };
+    const a1 = { type: 2, text: "now", tokenCount: { inputTokens: 700, outputTokens: 0 } };
+    const db = cursorDb("cur-mixed", {
+      "composerData:mixed": { composerId: "mixed", createdAt: Date.parse("2025-12-20T16:00:00Z"), conversation: [{ bubbleId: "u1", ...u1 }, { bubbleId: "a1", ...a1 }], fullConversationHeadersOnly: ["u0", "a0", "u1", "a1"].map((bubbleId) => ({ bubbleId })) },
+      "bubbleId:mixed:u0": { type: 1, text: "old" },
+      "bubbleId:mixed:a0": { type: 2, text: "then", tokenCount: { inputTokens: 50, outputTokens: 0 } },
+      "bubbleId:mixed:u1": u1,
+      "bubbleId:mixed:a1": a1,
+    });
+    expect(await readOne(db)).toEqual([1, 1, 700]);
+  });
+  it("dates an untimed cursor prompt by the reply in its own turn", async () => {
+    const db = cursorDb("cur-follow", {
+      "composerData:follow": { composerId: "follow", createdAt: Date.parse("2025-12-20T16:00:00Z"), fullConversationHeadersOnly: ["u0", "a0", "u1", "a1"].map((bubbleId) => ({ bubbleId })) },
+      "bubbleId:follow:u0": { type: 1, text: "old" },
+      "bubbleId:follow:a0": { type: 2, text: "then", createdAt: Date.parse("2025-12-20T16:01:00Z"), tokenCount: { inputTokens: 50, outputTokens: 0 } },
+      "bubbleId:follow:u1": { type: 1, text: "follow up" },
+      "bubbleId:follow:a1": { type: 2, text: "now", createdAt: Date.parse("2026-01-05T16:01:00Z"), tokenCount: { inputTokens: 700, outputTokens: 0 } },
+    });
+    expect(await readOne(db)).toEqual([1, 1, 700]);
+  });
+  it("falls back to another copy's cursor model config before the generic bucket", async () => {
+    const more = { bubbleId: "r2", type: 2, text: "more", tokenCount: { inputTokens: 300, outputTokens: 0 } };
+    const bare = composer("cur-config-a", "config", { createdAt: current.createdAt, conversation: [current, reply] });
+    const named = composer("cur-config-b", "config", { createdAt: current.createdAt, modelConfig: { modelName: "gpt-5-mini" }, conversation: [current, reply, more] });
+    for (const order of [[bare, named], [named, bare]]) expect(await cursorRun(order)).toMatchObject({ tokens: 1200, models: ["gpt-5-mini", "gpt-5-mini"] });
   });
   it("counts the untimed reply of a cursor chat resumed this year", async () => {
     const db = cursorDb("cur-resumed", { "composerData:back": { composerId: "back", createdAt: Date.parse("2025-12-01T16:00:00Z"), conversation: [

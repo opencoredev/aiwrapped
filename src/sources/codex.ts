@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Collector } from "../collector.js";
@@ -115,6 +116,7 @@ interface Rollout {
   source: Source;
   prompts: number;
   tokens: number;
+  records: number;
   messages: Parameters<Collector["message"]>[1][];
   usage: Parameters<Collector["addUsage"]>[1][];
   tools: { ts: number; shell: boolean }[];
@@ -128,9 +130,8 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   let model = "gpt";
   let byAgent = false;
   let prev: Totals = { input: 0, cached: 0, output: 0 };
-  let active = false;
   const seq: Turn[] = [];
-  const r: Rollout = { id: file, file, source, prompts: 0, tokens: 0, messages: [], usage: [], tools: [], edits: [] };
+  const r: Rollout = { id: file, file, source, prompts: 0, tokens: 0, records: 0, messages: [], usage: [], tools: [], edits: [] };
   try {
     await forEachLine(file, (line) => {
       const o = obj(parseJson(line));
@@ -138,7 +139,7 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
       if (!o || !p) return;
       const ts = time(o.timestamp);
       const within = inWindow(ts);
-      if (within) active = true;
+      if (within) r.records++;
       if (o.type === "session_meta") {
         id ??= str(p.id);
         session = str(p.id) ?? session;
@@ -192,7 +193,7 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   } catch {
     return null;
   }
-  if (!active) return null;
+  if (r.records === 0) return null;
   for (const u of prompts(seq)) {
     if (!inWindow(u.ts)) continue;
     r.messages.push({ ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: "", counts: analyze(u.text, "user"), project: proj });
@@ -203,26 +204,45 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   return r;
 }
 
-export type CodexSessions = Map<string, Rollout[]>;
+export type CodexSessions = Map<string, { best: Rollout; active: Set<string> }>;
 
 export const codexSessions = (): CodexSessions => new Map();
+
+const LOCAL_TIME_SLACK_MS = 14 * 3_600_000;
+
+function startedAt(file: string): number {
+  const m = /^rollout-(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)/.exec(basename(file));
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) : NaN;
+}
+
+function better(a: Rollout, b: Rollout): boolean {
+  const d = a.prompts - b.prompts || a.tokens - b.tokens || a.records - b.records;
+  return d === 0 ? a.file < b.file : d > 0;
+}
 
 export async function readCodex(source: Source, c: Collector, onFile: () => void, shared?: CodexSessions): Promise<void> {
   const sessions = shared ?? codexSessions();
   const inWindow = (ts: number) => c.inWindow(ts);
   await pool(await codexFiles(source.path), 6, async (file) => {
     onFile();
-    const r = (await touchesWindow(file, inWindow)) ? await readRollout(file, source, inWindow) : null;
-    if (r) sessions.set(r.id, [...(sessions.get(r.id) ?? []), r]);
+    if (startedAt(file) - LOCAL_TIME_SLACK_MS >= c.window.end) return;
+    const s = await stat(file).catch(() => null);
+    if (!s || s.mtimeMs < c.window.start || !(await touchesWindow(file, inWindow))) return;
+    const r = await readRollout(file, source, inWindow);
+    if (!r) return;
+    const cur = sessions.get(r.id);
+    if (!cur) sessions.set(r.id, { best: r, active: new Set([source.id]) });
+    else {
+      cur.active.add(source.id);
+      if (better(r, cur.best)) cur.best = r;
+    }
   });
   if (!shared) flushCodex(sessions, c);
 }
 
 export function flushCodex(sessions: CodexSessions, c: Collector): void {
-  for (const copies of sessions.values()) {
-    const [best] = [...copies].sort((a, b) => b.prompts - a.prompts || b.tokens - a.tokens || b.messages.length - a.messages.length || (a.file < b.file ? -1 : 1));
-    if (!best) continue;
-    for (const r of copies) c.present.add(r.source.id);
+  for (const { best, active } of sessions.values()) {
+    for (const id of active) c.present.add(id);
     for (const m of best.messages) c.message(best.source, m);
     for (const u of best.usage) c.addUsage(best.source, u);
     for (const t of best.tools) c.tool(best.source, t.ts, t.shell);
