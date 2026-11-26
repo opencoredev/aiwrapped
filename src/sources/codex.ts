@@ -1,7 +1,9 @@
+import { createReadStream } from "node:fs";
 import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
 import type { Collector } from "../collector.js";
 import { arr, forEachLine, obj, parseJson, pool, str, time, walk, type Json } from "../fsutil.js";
-import { countPatchLines, isAgentSent, isInjected, projectName } from "../text.js";
+import { analyze, countPatchLines, isAgentSent, isInjected, projectName } from "../text.js";
 import type { Source } from "../types.js";
 
 export async function codexFiles(dir: string): Promise<string[]> {
@@ -91,66 +93,54 @@ function prompts(seq: Turn[]): { ts: number; text: string }[] {
 
 const QUIET_EVENTS = new Set(["user_message", "token_count", "task_started", "thread_settings_applied", "turn_context", "world_state"]);
 
-const ignoreMissing = (e: unknown): false => {
-  if (obj(e)?.code === "ENOENT") return false;
-  throw e;
-};
+const STAMP = /"timestamp"\s*:\s*(?:"([^"]*)"|(\d+(?:\.\d+)?))/g;
 
-async function survey(file: string, inWindow: (ts: number) => boolean): Promise<{ id: string; inWindow: number; records: number } | null> {
-  let id: string | undefined;
-  let within = 0;
-  let records = 0;
-  const read = await forEachLine(file, (line) => {
-    const o = obj(parseJson(line));
-    const p = obj(o?.payload);
-    if (!o || !p) return;
-    records++;
-    if (inWindow(time(o.timestamp))) within++;
-    if (o.type === "session_meta") id ??= str(p.id);
-  }).then(() => true, ignoreMissing);
-  if (!read) return null;
-  return { id: id ?? file, inWindow: within, records };
-}
-
-export interface CodexCopies { keep: Set<string>; holders: Map<string, string[]> }
-
-export async function pickCodexCopies(files: string[], inWindow: (ts: number) => boolean): Promise<CodexCopies> {
-  const byId = new Map<string, { file: string; inWindow: number; records: number }[]>();
-  await pool(files, 8, async (file) => {
-    const s = await survey(file, inWindow);
-    if (!s || s.inWindow === 0) return;
-    byId.set(s.id, [...(byId.get(s.id) ?? []), { file, inWindow: s.inWindow, records: s.records }]);
-  });
-  const keep = new Set<string>();
-  const holders = new Map<string, string[]>();
-  for (const copies of byId.values()) {
-    const [best] = copies.sort((a, b) => b.inWindow - a.inWindow || b.records - a.records || (a.file < b.file ? -1 : 1));
-    if (!best) continue;
-    keep.add(best.file);
-    holders.set(best.file, copies.map((x) => x.file));
+async function touchesWindow(file: string, inWindow: (ts: number) => boolean): Promise<boolean> {
+  const input = createReadStream(file, { encoding: "utf8" });
+  const rl = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) for (const m of line.matchAll(STAMP)) if (inWindow(m[1] !== undefined ? time(m[1]) : time(Number(m[2])))) return true;
+    return false;
+  } catch {
+    return false;
+  } finally {
+    rl.close();
+    input.destroy();
   }
-  return { keep, holders };
 }
 
-export async function readCodex(source: Source, c: Collector, onFile: () => void, copies?: CodexCopies, onActive?: (files: string[]) => void): Promise<void> {
-  const all = await codexFiles(source.path);
-  const picked = copies ?? (await pickCodexCopies(all, (ts) => c.inWindow(ts)));
-  const files = all.filter((f) => picked.keep.has(f));
-  for (let i = files.length; i < all.length; i++) onFile();
-  await pool(files, 6, async (file) => {
-    onFile();
-    let session = basename(file);
-    let proj: string | null = null;
-    let model = "gpt";
-    let byAgent = false;
-    let prev: Totals = { input: 0, cached: 0, output: 0 };
-    const seq: Turn[] = [];
-    const read = await forEachLine(file, (line) => {
+interface Rollout {
+  id: string;
+  file: string;
+  source: Source;
+  prompts: number;
+  tokens: number;
+  messages: Parameters<Collector["message"]>[1][];
+  usage: Parameters<Collector["addUsage"]>[1][];
+  tools: { ts: number; shell: boolean }[];
+  edits: { ts: number; added: number; removed: number }[];
+}
+
+async function readRollout(file: string, source: Source, inWindow: (ts: number) => boolean): Promise<Rollout | null> {
+  let id: string | undefined;
+  let session = basename(file);
+  let proj: string | null = null;
+  let model = "gpt";
+  let byAgent = false;
+  let prev: Totals = { input: 0, cached: 0, output: 0 };
+  let active = false;
+  const seq: Turn[] = [];
+  const r: Rollout = { id: file, file, source, prompts: 0, tokens: 0, messages: [], usage: [], tools: [], edits: [] };
+  try {
+    await forEachLine(file, (line) => {
       const o = obj(parseJson(line));
       const p = obj(o?.payload);
       if (!o || !p) return;
       const ts = time(o.timestamp);
+      const within = inWindow(ts);
+      if (within) active = true;
       if (o.type === "session_meta") {
+        id ??= str(p.id);
         session = str(p.id) ?? session;
         proj = projectName(str(p.cwd)) ?? proj;
         byAgent = p.thread_source === "subagent" || obj(p.source)?.subagent !== undefined;
@@ -174,7 +164,7 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
           const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
           const dIn = now.input - prev.input;
           const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
-          c.addUsage(source, { ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
+          if (within) r.usage.push({ ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
           prev = now;
         }
         return;
@@ -185,23 +175,57 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         const text = contentText(p.content, "input_text");
         if (text.trim()) seq.push({ kind: "item", ts, text });
       }
+      if (!within) return;
       if (p.type === "message" && p.role === "assistant") {
-        c.message(source, { ts, session, role: "assistant", byAgent, text: contentText(p.content, "output_text"), model, project: proj });
+        r.messages.push({ ts, session, role: "assistant", byAgent, text: "", counts: analyze(contentText(p.content, "output_text"), "assistant"), model, project: proj });
       }
       if (p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call") {
-        const name = str(p.name) ?? "local_shell";
-        c.tool(source, ts, SHELL.has(name));
+        r.tools.push({ ts, shell: SHELL.has(str(p.name) ?? "local_shell") });
         const input = str(p.input) ?? str(p.arguments) ?? "";
         const at = input.indexOf("*** Begin Patch");
         if (at >= 0) {
           const end = input.indexOf("*** End Patch", at);
-          const { added, removed } = countPatchLines(input.slice(at, end < 0 ? undefined : end));
-          c.edit(source, ts, added, removed);
+          r.edits.push({ ts, ...countPatchLines(input.slice(at, end < 0 ? undefined : end)) });
         }
       }
-    }).then(() => true, ignoreMissing);
-    if (!read) return;
-    for (const u of prompts(seq)) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
-    onActive?.(picked.holders.get(file) ?? [file]);
+    });
+  } catch {
+    return null;
+  }
+  if (!active) return null;
+  for (const u of prompts(seq)) {
+    if (!inWindow(u.ts)) continue;
+    r.messages.push({ ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: "", counts: analyze(u.text, "user"), project: proj });
+    r.prompts++;
+  }
+  r.id = id ?? file;
+  r.tokens = r.usage.reduce((n, u) => n + u.input + u.output + u.cacheRead + u.cacheWrite, 0);
+  return r;
+}
+
+export type CodexSessions = Map<string, Rollout[]>;
+
+export const codexSessions = (): CodexSessions => new Map();
+
+export async function readCodex(source: Source, c: Collector, onFile: () => void, shared?: CodexSessions): Promise<void> {
+  const sessions = shared ?? codexSessions();
+  const inWindow = (ts: number) => c.inWindow(ts);
+  await pool(await codexFiles(source.path), 6, async (file) => {
+    onFile();
+    const r = (await touchesWindow(file, inWindow)) ? await readRollout(file, source, inWindow) : null;
+    if (r) sessions.set(r.id, [...(sessions.get(r.id) ?? []), r]);
   });
+  if (!shared) flushCodex(sessions, c);
+}
+
+export function flushCodex(sessions: CodexSessions, c: Collector): void {
+  for (const copies of sessions.values()) {
+    const [best] = [...copies].sort((a, b) => b.prompts - a.prompts || b.tokens - a.tokens || b.messages.length - a.messages.length || (a.file < b.file ? -1 : 1));
+    if (!best) continue;
+    for (const r of copies) c.present.add(r.source.id);
+    for (const m of best.messages) c.message(best.source, m);
+    for (const u of best.usage) c.addUsage(best.source, u);
+    for (const t of best.tools) c.tool(best.source, t.ts, t.shell);
+    for (const e of best.edits) c.edit(best.source, e.ts, e.added, e.removed);
+  }
 }

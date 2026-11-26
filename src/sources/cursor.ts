@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import type { Collector } from "../collector.js";
 import { num, obj, str, time, arr, type Json } from "../fsutil.js";
-import type { Source } from "../types.js";
+import { analyze } from "../text.js";
+import type { Source, TextCounts } from "../types.js";
 
 interface Row { key: string; value: string | Uint8Array | null }
 
@@ -84,60 +86,67 @@ function usableBubbles(data: Json, id: string, bubble: { get(...a: unknown[]): u
   return [...bubbles.values()].filter((b) => (b.type === 1 && (str(b.text) ?? "").trim() !== "") || b.type === 2);
 }
 
-interface Entry { id: string | undefined; bubble: Json; holders: Set<Source> }
+interface Bubble { source: Source; id: string | undefined; key: string; role: "user" | "assistant"; ts: number; length: number; counts: TextCounts; input: number; output: number; model: string; named: boolean }
 
-interface Chat { created: number; model: string | undefined; entries: Entry[]; byId: Map<string, Entry>; byContent: Map<string, Entry> }
+type Entry = Omit<Bubble, "source" | "id" | "key"> & { holders: Set<Source> };
 
-export type CursorChats = Map<string, Chat>;
+export type CursorChats = Map<string, Bubble[]>;
 
 export const cursorChats = (): CursorChats => new Map();
 
-const timed = (b: Json): boolean => Number.isFinite(time(b.createdAt));
-
-function absorb(chat: Chat, bubbles: Json[], source: Source): void {
-  const seen = new Map<string, number>();
-  let at = 0;
-  for (const b of bubbles) {
-    const id = str(b.bubbleId);
-    const base = `${String(b.type)}|${time(b.createdAt)}|${str(b.text) ?? ""}`;
-    const n = seen.get(base) ?? 0;
-    seen.set(base, n + 1);
-    const content = base + "#" + n;
-    const twin = chat.byContent.get(content);
-    let entry = (id ? chat.byId.get(id) : undefined) ?? (twin && (!id || !twin.id) ? twin : undefined);
-    if (entry) entry.bubble = reconcile(entry.bubble, b);
-    else {
-      while (at < chat.entries.length && !timed(chat.entries[at]!.bubble)) at++;
-      entry = { id, bubble: b, holders: new Set() };
-      chat.entries.splice(at, 0, entry);
-      chat.byContent.set(content, entry);
-    }
-    if (id) {
-      entry.id = id;
-      chat.byId.set(id, entry);
-    }
-    entry.holders.add(source);
-    at = chat.entries.indexOf(entry) + 1;
+function fold(e: Entry | undefined, b: Bubble): Entry {
+  if (!e) return { role: b.role, ts: b.ts, length: b.length, counts: b.counts, input: b.input, output: b.output, model: b.model, named: b.named, holders: new Set([b.source]) };
+  e.ts = Math.max(e.ts, b.ts);
+  if (b.length > e.length) {
+    e.length = b.length;
+    e.counts = b.counts;
   }
+  e.input = Math.max(e.input, b.input);
+  e.output = Math.max(e.output, b.output);
+  if (b.named && !e.named) {
+    e.model = b.model;
+    e.named = true;
+  }
+  e.holders.add(b.source);
+  return e;
+}
+
+function merge(bubbles: Bubble[]): Set<Entry> {
+  const out = new Set<Entry>();
+  const byId = new Map<string, Entry>();
+  const byKey = new Map<string, Set<Entry>>();
+  const used = new Map<Source, Set<Entry>>();
+  const keep = (b: Bubble, e: Entry) => {
+    out.add(e);
+    byKey.set(b.key, (byKey.get(b.key) ?? new Set()).add(e));
+    used.set(b.source, (used.get(b.source) ?? new Set()).add(e));
+  };
+  for (const b of bubbles) {
+    if (!b.id) continue;
+    const e = fold(byId.get(b.id), b);
+    byId.set(b.id, e);
+    keep(b, e);
+  }
+  const anonymous = bubbles.filter((b) => !b.id).sort((a, b) => (a.source.path < b.source.path ? -1 : a.source.path > b.source.path ? 1 : 0));
+  for (const b of anonymous) {
+    const taken = used.get(b.source);
+    const twin = [...(byKey.get(b.key) ?? [])].find((e) => !taken?.has(e));
+    keep(b, fold(twin, b));
+  }
+  return out;
 }
 
 export function flushCursorChats(chats: CursorChats, c: Collector): void {
-  for (const [id, chat] of chats) {
-    let last = chat.created;
-    const dated = chat.entries.map((e) => {
-      if (timed(e.bubble)) last = time(e.bubble.createdAt);
-      return { bubble: e.bubble, holders: e.holders, ts: last };
-    });
-    const holders = [...new Set(dated.filter((e) => c.inWindow(e.ts)).flatMap((e) => [...e.holders]))].sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const [id, bubbles] of chats) {
+    const entries = merge(bubbles);
+    const holders = [...new Set(bubbles.map((b) => b.source))].sort((a, b) => (a.id < b.id ? -1 : 1));
     const source = holders[0];
     if (!source) continue;
     for (const h of holders) c.present.add(h.id);
-    for (const { bubble: b, ts } of dated) {
-      const role = b.type === 1 ? "user" : "assistant";
-      const model = str(obj(b.modelInfo)?.modelName) ?? chat.model ?? "cursor";
-      c.message(source, { ts, session: id, role, byAgent: false, text: str(b.text) ?? "", model: role === "assistant" ? model : null });
-      const tc = obj(b.tokenCount);
-      if (role === "assistant" && tc) c.addUsage(source, { ts, model, input: num(tc.inputTokens), output: num(tc.outputTokens), cacheRead: 0, cacheWrite: 0 });
+    for (const e of entries) {
+      const model = e.role === "assistant" ? e.model : null;
+      c.message(source, { ts: e.ts, session: id, role: e.role, byAgent: false, text: "", counts: e.counts, model });
+      if (model) c.addUsage(source, { ts: e.ts, model, input: e.input, output: e.output, cacheRead: 0, cacheWrite: 0 });
     }
   }
 }
@@ -154,11 +163,31 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
       const data = decode(row.value);
       if (!data) continue;
       const id = str(data.composerId) ?? row.key.slice("composerData:".length);
-      const chat = chats.get(id) ?? { created: NaN, model: undefined, entries: [], byId: new Map(), byContent: new Map() };
-      chats.set(id, chat);
-      if (!Number.isFinite(chat.created)) chat.created = time(data.createdAt);
-      chat.model ??= str(obj(data.modelConfig)?.modelName);
-      absorb(chat, usableBubbles(data, id, bubble), source);
+      const config = str(obj(data.modelConfig)?.modelName);
+      const kept = chats.get(id) ?? [];
+      let last = time(data.createdAt);
+      for (const b of usableBubbles(data, id, bubble)) {
+        if (Number.isFinite(time(b.createdAt))) last = time(b.createdAt);
+        if (!c.inWindow(last)) continue;
+        const text = str(b.text) ?? "";
+        const role = b.type === 1 ? "user" : "assistant";
+        const named = str(obj(b.modelInfo)?.modelName);
+        const tc = role === "assistant" ? obj(b.tokenCount) : undefined;
+        kept.push({
+          source,
+          id: str(b.bubbleId),
+          key: `${role}|${time(b.createdAt)}|${createHash("sha256").update(text).digest("base64")}`,
+          role,
+          ts: last,
+          length: text.length,
+          counts: analyze(text, role),
+          input: num(tc?.inputTokens),
+          output: num(tc?.outputTokens),
+          model: named ?? config ?? "cursor",
+          named: named !== undefined,
+        });
+      }
+      if (kept.length > 0) chats.set(id, kept);
     }
   } catch {
   } finally {

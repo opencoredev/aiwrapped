@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { strToU8, zipSync } from "fflate";
@@ -593,7 +593,31 @@ describe("copies of one session", () => {
     const winner = codexHome("cx-win", "win@x.dev", codexRows("same-3", ["2026-05-01T12:00:00Z", "2026-05-02T12:00:00Z"]));
     const loser = codexHome("cx-lose", "lose@x.dev", codexRows("same-3", ["2026-05-01T12:00:00Z"]));
     const w = await collectCodex([winner.dir, loser.dir], () => rmSync(loser.file, { force: true }));
-    expect(w.prompts).toBe(2);
+    expect([w.prompts, w.accountCount]).toEqual([2, 1]);
+  });
+  it("falls back to the next codex copy when the winner is deleted mid-collection", async () => {
+    const loser = codexHome("cx-fallback-a", "a@x.dev", codexRows("same-4", ["2026-05-01T12:00:00Z"]));
+    const winner = codexHome("cx-fallback-b", "b@x.dev", codexRows("same-4", ["2026-05-01T12:00:00Z", "2026-05-02T12:00:00Z"]));
+    const w = await collectCodex([loser.dir, winner.dir], () => rmSync(winner.file, { force: true }));
+    expect([w.prompts, w.accountCount]).toEqual([1, 1]);
+  });
+  it("scores codex copies by prompts and tokens, not by record count", async () => {
+    const at = "2026-06-01T12:00:00Z";
+    const meta = codexHome("cx-meta", "m@x.dev", [{ timestamp: at, type: "session_meta", payload: { id: "same-5" } }, { timestamp: at, type: "turn_context", payload: { model: "gpt-5" } }, ...[1, 2, 3].map(() => ({ timestamp: at, type: "response_item", payload: { type: "function_call_output", output: "x".repeat(200) } }))]);
+    const real = codexHome("cx-real", "m@x.dev", [{ timestamp: at, type: "session_meta", payload: { id: "same-5" } }, { timestamp: at, type: "event_msg", payload: { type: "user_message", message: "build it" } }, { timestamp: at, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 8000, output_tokens: 0 } } } }]);
+    for (const dirs of [[meta.dir, real.dir], [real.dir, meta.dir]]) {
+      const w = await collectCodex(dirs);
+      expect([w.prompts, w.tokens.total]).toEqual([1, 8000]);
+    }
+  });
+  it("skips an unreadable codex rollout", async () => {
+    const home = codexHome("cx-locked", "l@x.dev", codexRows("same-6", ["2026-06-02T12:00:00Z"]));
+    const locked = join(home.dir, "sessions", "2025", "01", "01");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(join(locked, "rollout-old.jsonl"), jsonl(codexRows("old-6", ["2025-01-01T12:00:00Z"])));
+    chmodSync(join(locked, "rollout-old.jsonl"), 0);
+    const w = await collectCodex([home.dir]);
+    expect(w.prompts).toBe(1);
   });
   it("merges every distinct bubble from partial cursor copies", async () => {
     const at = (d: string) => Date.parse("2026-09-0" + d + "T16:00:00Z");
@@ -615,6 +639,47 @@ describe("copies of one session", () => {
       const w = stats(c, mine);
       expect([w.prompts, w.replies, w.sessions, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 4, 1, 1500]);
     }
+  });
+  const cursorRun = async (dbs: string[]) => {
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: dbs, imports: [], homes: [] });
+    const mine = found.sources.filter((s) => dbs.includes(s.path));
+    const c = new Collector(window);
+    await collect(mine, found.bundles, c, () => {});
+    const replies = c.messages.filter((m) => m.role === "assistant");
+    return { prompts: c.messages.length - replies.length, replies: replies.length, tokens: c.usage.reduce((n, u) => n + u.input + u.output, 0), models: replies.map((m) => m.model) };
+  };
+  const composer = (name: string, id: string, data: Record<string, unknown>) => cursorDb(name, { ["composerData:" + id]: { composerId: id, ...data } });
+  const old = { bubbleId: "p0", type: 1, text: "old prompt", createdAt: Date.parse("2025-11-01T16:00:00Z") };
+  const current = { bubbleId: "p1", type: 1, text: "current prompt", createdAt: Date.parse("2026-03-01T16:00:00Z") };
+  const reply = { bubbleId: "r", type: 2, text: "answer", tokenCount: { inputTokens: 800, outputTokens: 100 } };
+  it("keeps an untimed cursor reply's own anchor when another copy adds a timed prompt", async () => {
+    const short = composer("cur-anchor-a", "anchor", { createdAt: old.createdAt, conversation: [old, reply] });
+    const full = composer("cur-anchor-b", "anchor", { createdAt: old.createdAt, conversation: [old, current, reply] });
+    for (const order of [[short, full], [full, short]]) expect(await cursorRun(order)).toMatchObject({ prompts: 1, replies: 1, tokens: 900 });
+  });
+  it("keeps a cursor reply that any copy anchors inside the year", async () => {
+    const recent = composer("cur-conflict-a", "conflict", { createdAt: old.createdAt, conversation: [current, reply] });
+    const stale = composer("cur-conflict-b", "conflict", { createdAt: old.createdAt, conversation: [old, reply] });
+    for (const order of [[recent, stale], [stale, recent]]) expect(await cursorRun(order)).toMatchObject({ prompts: 1, replies: 1, tokens: 900 });
+  });
+  it("matches an anonymous cursor bubble against every text a bubble id was seen with", async () => {
+    const at = Date.parse("2026-04-01T16:00:00Z");
+    const partial = composer("cur-reindex-a", "reindex", { createdAt: at, conversation: [{ bubbleId: "x", type: 2, text: "Hel", tokenCount: { inputTokens: 0, outputTokens: 0 } }] });
+    const complete = composer("cur-reindex-b", "reindex", { createdAt: at, conversation: [{ bubbleId: "x", type: 2, text: "Hello there", tokenCount: { inputTokens: 80, outputTokens: 0 } }] });
+    const anonymous = composer("cur-reindex-c", "reindex", { createdAt: at, conversation: [{ type: 2, text: "Hello there", tokenCount: { inputTokens: 80, outputTokens: 0 } }] });
+    for (const order of [[partial, complete, anonymous], [complete, partial, anonymous], [anonymous, partial, complete]]) expect(await cursorRun(order)).toMatchObject({ replies: 1, tokens: 80 });
+  });
+  it("never matches one cursor bubble twice within a copy", async () => {
+    const at = Date.parse("2026-04-02T16:00:00Z");
+    const ok = { type: 2, text: "ok", tokenCount: { inputTokens: 60, outputTokens: 0 } };
+    const one = composer("cur-twice-a", "twice", { createdAt: at, conversation: [{ bubbleId: "a", ...ok }] });
+    const two = composer("cur-twice-b", "twice", { createdAt: at, conversation: [ok, ok] });
+    for (const order of [[one, two], [two, one]]) expect(await cursorRun(order)).toMatchObject({ replies: 2, tokens: 120 });
+  });
+  it("takes a cursor reply's model from the copy that supplied it", async () => {
+    const inactive = composer("cur-model-a", "model", { createdAt: old.createdAt, modelConfig: { modelName: "claude-opus-4.1" }, conversation: [old, { bubbleId: "r0", type: 2, text: "then" }] });
+    const active = composer("cur-model-b", "model", { createdAt: old.createdAt, modelConfig: { modelName: "gpt-5-mini" }, conversation: [old, { bubbleId: "r0", type: 2, text: "then" }, current, reply] });
+    for (const order of [[inactive, active], [active, inactive]]) expect(await cursorRun(order)).toMatchObject({ prompts: 1, replies: 1, models: ["gpt-5-mini"] });
   });
   it("counts the untimed reply of a cursor chat resumed this year", async () => {
     const db = cursorDb("cur-resumed", { "composerData:back": { composerId: "back", createdAt: Date.parse("2025-12-01T16:00:00Z"), conversation: [
