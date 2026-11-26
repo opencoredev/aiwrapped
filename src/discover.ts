@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import type { Collector } from "./collector.js";
 import { exists, newestMtime, obj, str } from "./fsutil.js";
 import { claudeCodeFiles, claudeReplies, flushClaudeReplies, readClaudeCode } from "./sources/claude-code.js";
-import { codexFiles, codexSessions, flushCodex, readCodex } from "./sources/codex.js";
+import { codexCopies, codexFiles, flushCodex, readCodex } from "./sources/codex.js";
 import { cursorChats, flushCursorChats, probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
 import type { Source, ToolKind } from "./types.js";
@@ -129,7 +129,7 @@ export async function discover(o: Overrides): Promise<Discovered> {
 
 export async function collect(sources: Source[], bundles: Map<string, ExportBundle>, c: Collector, onProgress: (source: Source, done: number) => void): Promise<void> {
   const claude = claudeReplies();
-  const codex = codexSessions();
+  const codex = codexCopies();
   const cursor = cursorChats();
   for (const s of sources) {
     let done = 0;
@@ -147,6 +147,6 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     onProgress(s, s.files);
   }
   flushClaudeReplies(claude, c);
-  flushCodex(codex, c);
+  await flushCodex(codex, c);
   flushCursorChats(cursor, c);
 }

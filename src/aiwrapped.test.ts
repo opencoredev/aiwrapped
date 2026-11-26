@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { strToU8, zipSync } from "fflate";
@@ -635,6 +635,20 @@ describe("copies of one session", () => {
       expect([w.prompts, w.code.toolCalls, w.code.added]).toEqual([1, 1, 1]);
     }
   });
+  it.skipIf(process.platform !== "linux")("reads identical codex copies about once", async () => {
+    const at = "2026-06-06T12:00:00Z";
+    const output = { timestamp: at, type: "response_item", payload: { type: "function_call_output", output: "x".repeat(1000) } };
+    const rows = [{ timestamp: at, type: "session_meta", payload: { id: "same-9" } }, { timestamp: at, type: "event_msg", payload: { type: "user_message", message: "big" } }, ...Array.from({ length: 2000 }, () => output)];
+    const homes = ["cx-ident-a", "cx-ident-b", "cx-ident-c"].map((n) => codexHome(n, "same@x.dev", rows));
+    const size = statSync(homes[0]!.file).size;
+    const bytesRead = () => Number(/rchar: (\d+)/.exec(readFileSync("/proc/self/io", "utf8"))?.[1]);
+    const before = bytesRead();
+    const w = await collectCodex(homes.map((h) => h.dir));
+    const read = bytesRead() - before;
+    expect([w.prompts, w.accountCount]).toEqual([1, 1]);
+    expect(read).toBeGreaterThan(size);
+    expect(read).toBeLessThan(size * 1.5);
+  });
   it("skips an unreadable codex rollout", async () => {
     const home = codexHome("cx-locked", "l@x.dev", codexRows("same-6", ["2026-06-02T12:00:00Z"]));
     const locked = join(home.dir, "sessions", "2025", "01", "01");
@@ -732,6 +746,21 @@ describe("copies of one session", () => {
       "bubbleId:follow:a1": { type: 2, text: "now", createdAt: Date.parse("2026-01-05T16:01:00Z"), tokenCount: { inputTokens: 700, outputTokens: 0 } },
     });
     expect(await readOne(db)).toEqual([1, 1, 700]);
+  });
+  it("dates an untimed first cursor prompt by its composer, not a reply after New Year", async () => {
+    const db = cursorDb("cur-new-year", {
+      "composerData:ny": { composerId: "ny", createdAt: Date.parse("2026-12-31T23:59:50-05:00"), fullConversationHeadersOnly: ["u0", "a0"].map((bubbleId) => ({ bubbleId })) },
+      "bubbleId:ny:u0": { type: 1, text: "last one" },
+      "bubbleId:ny:a0": { type: 2, text: "done", createdAt: Date.parse("2027-01-01T00:00:10-05:00"), tokenCount: { inputTokens: 40, outputTokens: 0 } },
+    });
+    expect(await readOne(db)).toEqual([1, 0, 0]);
+  });
+  it("keeps a cursor reply under cursor when only a copy without that turn names a model", async () => {
+    const june = { bubbleId: "pj", type: 1, text: "june prompt", createdAt: Date.parse("2026-06-01T16:00:00Z") };
+    const juneReply = { bubbleId: "rj", type: 2, text: "june answer", tokenCount: { inputTokens: 700, outputTokens: 0 } };
+    const december = composer("cur-unseen-a", "unseen", { createdAt: old.createdAt, modelConfig: { modelName: "claude-opus-4.1" }, conversation: [old] });
+    const bare = composer("cur-unseen-b", "unseen", { createdAt: old.createdAt, conversation: [old, june, juneReply] });
+    for (const order of [[december, bare], [bare, december]]) expect(await cursorRun(order)).toMatchObject({ prompts: 1, replies: 1, tokens: 700, models: ["cursor"] });
   });
   it("falls back to another copy's cursor model config before the generic bucket", async () => {
     const more = { bubbleId: "r2", type: 2, text: "more", tokenCount: { inputTokens: 300, outputTokens: 0 } };

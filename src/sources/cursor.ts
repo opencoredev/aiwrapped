@@ -94,9 +94,7 @@ interface Bubble { source: Source; id: string | undefined; key: string; role: "u
 
 type Entry = Omit<Bubble, "source" | "id" | "key"> & { holders: Set<Source> };
 
-interface Chat { bubbles: Bubble[]; config: { path: string; model: string } | undefined }
-
-export type CursorChats = Map<string, Chat>;
+export type CursorChats = Map<string, Bubble[]>;
 
 export const cursorChats = (): CursorChats => new Map();
 
@@ -148,13 +146,13 @@ function merge(bubbles: Bubble[]): Set<Entry> {
 }
 
 export function flushCursorChats(chats: CursorChats, c: Collector): void {
-  for (const [id, chat] of chats) {
-    const holders = [...new Set(chat.bubbles.map((b) => b.source))].sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const [id, bubbles] of chats) {
+    const holders = [...new Set(bubbles.map((b) => b.source))].sort((a, b) => (a.id < b.id ? -1 : 1));
     const source = holders[0];
     if (!source) continue;
     for (const h of holders) c.present.add(h.id);
-    for (const e of merge(chat.bubbles)) {
-      const model = e.role === "assistant" ? (e.model ?? chat.config?.model ?? "cursor") : null;
+    for (const e of merge(bubbles)) {
+      const model = e.role === "assistant" ? (e.model ?? "cursor") : null;
       c.message(source, { ts: e.ts, session: id, role: e.role, byAgent: false, text: "", counts: e.counts, model });
       if (model) c.addUsage(source, { ts: e.ts, model, input: e.input, output: e.output, cacheRead: 0, cacheWrite: 0 });
     }
@@ -174,24 +172,27 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
       if (!data) continue;
       const id = str(data.composerId) ?? row.key.slice("composerData:".length);
       const config = str(obj(data.modelConfig)?.modelName);
-      const chat = chats.get(id) ?? { bubbles: [], config: undefined };
-      chats.set(id, chat);
-      if (config && (!chat.config || source.path < chat.config.path)) chat.config = { path: source.path, model: config };
+      const kept = chats.get(id) ?? [];
       const usable = usableBubbles(data, id, bubble);
       const turnReply = (i: number): number => {
         for (let j = i + 1; j < usable.length && usable[j]!.type !== 1; j++) if (Number.isFinite(time(usable[j]!.createdAt))) return time(usable[j]!.createdAt);
         return NaN;
       };
-      let last = time(data.createdAt);
+      const created = time(data.createdAt);
+      let last = created;
+      let sawOwnTime = false;
       usable.forEach((b, i) => {
-        const at = Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : b.type === 1 ? turnReply(i) : NaN;
+        const own = time(b.createdAt);
+        const borrow = b.type === 1 && (sawOwnTime || !Number.isFinite(created));
+        const at = Number.isFinite(own) ? own : borrow ? turnReply(i) : NaN;
+        if (Number.isFinite(own)) sawOwnTime = true;
         if (Number.isFinite(at)) last = at;
         if (!c.inWindow(last)) return;
         const text = str(b.text) ?? "";
         const role = b.type === 1 ? "user" : "assistant";
         const named = str(obj(b.modelInfo)?.modelName);
         const tc = role === "assistant" ? obj(b.tokenCount) : undefined;
-        chat.bubbles.push({
+        kept.push({
           source,
           id: str(b.bubbleId),
           key: `${role}|${time(b.createdAt)}|${createHash("sha256").update(text).digest("base64")}`,
@@ -205,6 +206,7 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
           rank: named ? 2 : config ? 1 : 0,
         });
       });
+      if (kept.length > 0) chats.set(id, kept);
     }
   } catch {
   } finally {

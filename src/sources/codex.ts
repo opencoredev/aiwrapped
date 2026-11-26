@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Collector } from "../collector.js";
@@ -96,14 +97,14 @@ const QUIET_EVENTS = new Set(["user_message", "token_count", "task_started", "th
 
 const STAMP = /"timestamp"\s*:\s*(?:"([^"]*)"|(\d+(?:\.\d+)?))/g;
 
-async function touchesWindow(file: string, inWindow: (ts: number) => boolean): Promise<boolean> {
+async function touchesWindow(file: string, inWindow: (ts: number) => boolean): Promise<boolean | null> {
   const input = createReadStream(file, { encoding: "utf8" });
   const rl = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of rl) for (const m of line.matchAll(STAMP)) if (inWindow(m[1] !== undefined ? time(m[1]) : time(Number(m[2])))) return true;
     return false;
   } catch {
-    return false;
+    return null;
   } finally {
     rl.close();
     input.destroy();
@@ -204,9 +205,28 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   return r;
 }
 
-export type CodexSessions = Map<string, { best: Rollout; active: Set<string> }>;
+const SAMPLE_BYTES = 64 * 1024;
 
-export const codexSessions = (): CodexSessions => new Map();
+async function fingerprint(file: string, size: number): Promise<string | null> {
+  try {
+    const handle = await open(file, "r");
+    try {
+      const head = Buffer.alloc(Math.min(SAMPLE_BYTES, size));
+      const tail = Buffer.alloc(Math.min(SAMPLE_BYTES, size - head.length));
+      await handle.read(head, 0, head.length, 0);
+      await handle.read(tail, 0, tail.length, size - tail.length);
+      return size + ":" + createHash("sha256").update(head).update(tail).digest("base64");
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+export type CodexCopies = Map<string, { file: string; source: Source }[]>;
+
+export const codexCopies = (): CodexCopies => new Map();
 
 const LOCAL_TIME_SLACK_MS = 14 * 3_600_000;
 
@@ -220,27 +240,36 @@ function better(a: Rollout, b: Rollout): boolean {
   return d === 0 ? a.file < b.file : d > 0;
 }
 
-export async function readCodex(source: Source, c: Collector, onFile: () => void, shared?: CodexSessions): Promise<void> {
-  const sessions = shared ?? codexSessions();
-  const inWindow = (ts: number) => c.inWindow(ts);
+export async function readCodex(source: Source, c: Collector, onFile: () => void, shared?: CodexCopies): Promise<void> {
+  const copies = shared ?? codexCopies();
   await pool(await codexFiles(source.path), 6, async (file) => {
     onFile();
     if (startedAt(file) - LOCAL_TIME_SLACK_MS >= c.window.end) return;
     const s = await stat(file).catch(() => null);
-    if (!s || s.mtimeMs < c.window.start || !(await touchesWindow(file, inWindow))) return;
-    const r = await readRollout(file, source, inWindow);
-    if (!r) return;
-    const cur = sessions.get(r.id);
-    if (!cur) sessions.set(r.id, { best: r, active: new Set([source.id]) });
-    else {
-      cur.active.add(source.id);
-      if (better(r, cur.best)) cur.best = r;
-    }
+    if (!s || s.mtimeMs < c.window.start) return;
+    const print = await fingerprint(file, s.size);
+    if (print) copies.set(print, [...(copies.get(print) ?? []), { file, source }]);
   });
-  if (!shared) flushCodex(sessions, c);
+  if (!shared) await flushCodex(copies, c);
 }
 
-export function flushCodex(sessions: CodexSessions, c: Collector): void {
+export async function flushCodex(copies: CodexCopies, c: Collector): Promise<void> {
+  const inWindow = (ts: number) => c.inWindow(ts);
+  const sessions = new Map<string, { best: Rollout; active: Set<string> }>();
+  await pool([...copies.values()], 6, async (same) => {
+    let r: Rollout | null = null;
+    for (const { file, source } of [...same].sort((a, b) => (a.file < b.file ? -1 : 1))) {
+      const touches = await touchesWindow(file, inWindow);
+      if (touches === null) continue;
+      if (touches) r = await readRollout(file, source, inWindow);
+      break;
+    }
+    if (!r) return;
+    const cur = sessions.get(r.id) ?? { best: r, active: new Set<string>() };
+    for (const { source } of same) cur.active.add(source.id);
+    if (better(r, cur.best)) cur.best = r;
+    sessions.set(r.id, cur);
+  });
   for (const { best, active } of sessions.values()) {
     for (const id of active) c.present.add(id);
     for (const m of best.messages) c.message(best.source, m);
