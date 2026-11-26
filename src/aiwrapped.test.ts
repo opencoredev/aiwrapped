@@ -421,6 +421,41 @@ describe("other machines", () => {
     writeFileSync(join(other, ".claude-two", ".claude.json"), JSON.stringify({ theme: "dark" }));
     expect((await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [other] })).sources.filter((s) => s.path.startsWith(other)).map((s) => s.account)).toEqual(["me@work.dev", join(other, ".claude-two")]);
     await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [join(root, "missing-box")] })).rejects.toThrow(/no folder/);
+    writeFileSync(join(root, "backup.tar.gz"), "x");
+    await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [join(root, "backup.tar.gz")] })).rejects.toThrow(/no folder/);
+  });
+  it("keeps account identity apart from path labels", async () => {
+    const box = join(root, "archive@box.test");
+    const row = (uuid: string) => ({ type: "user", uuid, sessionId: "id-" + uuid, timestamp: "2026-07-06T15:00:00Z", message: { role: "user", content: "go" } });
+    writeClaude(join(box, ".claude"), "i1", [row("i1")]);
+    writeClaude(join(box, ".claude-b"), "i2", [row("i2")]);
+    writeFileSync(join(box, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@root.dev" } }));
+    writeFileSync(join(box, ".claude", ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: " " } }));
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [box] });
+    const mine = found.sources.filter((s) => s.path.startsWith(box));
+    expect(mine.map((s) => s.email)).toEqual(["me@root.dev", undefined]);
+    const c = new Collector(window);
+    await collect(mine, found.bundles, c, () => {});
+    const opts = { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") };
+    expect(computeStats(c, mine, opts).accountCount).toBe(2);
+    expect(computeStats(c, mine.map((s) => ({ ...s, email: undefined })), opts).accountCount).toBe(1);
+  });
+  it("reads a cursor chat copied to two machines once", async () => {
+    const dbs = ["cur-a", "cur-b"].map((d) => {
+      const dir = join(root, d);
+      mkdirSync(dir, { recursive: true });
+      const db = new DatabaseSync(join(dir, "state.vscdb"));
+      db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+      db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run("composerData:dup", JSON.stringify({ composerId: "dup", createdAt: Date.parse("2026-10-06T16:00:00Z"), conversation: [{ bubbleId: "u", type: 1, text: "hi" }, { bubbleId: "a", type: 2, text: "yo", tokenCount: { inputTokens: 1000000, outputTokens: 1000000 } }] }));
+      db.close();
+      return join(dir, "state.vscdb");
+    });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: dbs, imports: [], homes: [] });
+    const mine = found.sources.filter((s) => dbs.includes(s.path));
+    expect(mine).toHaveLength(2);
+    const c = new Collector(window);
+    await collect(mine, found.bundles, c, () => {});
+    expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input + u.output, 0)]).toEqual([1, 2000000]);
   });
 });
 
@@ -440,6 +475,7 @@ describe("stats and cards", () => {
     expect(m.prompts).toBe(a.prompts + b.prompts);
     expect(m.tokens.total).toBe(a.tokens.total + b.tokens.total);
     expect(m.accountCount).toBe(4);
+    expect(mergeWrapped([a, { ...b, accountKeys: [...a.accountKeys], accountCount: a.accountKeys.length }], { roast: false, now: 0, name: null }).accountCount).toBe(a.accountCount);
     expect(m.activeDays).toBe(new Set([...a.activeIndexes, ...b.activeIndexes]).size);
     expect(m.sources.map((s) => s.label).sort()).toEqual(["chatgpt", "claude code", "codex", "cursor"]);
     expect(() => mergeWrapped([a, a], { roast: false, now: 0, name: null })).toThrow(/same history/);

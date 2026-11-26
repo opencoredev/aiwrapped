@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Collector } from "./collector.js";
@@ -36,23 +36,26 @@ async function homeDirs(roots: string[], re: RegExp, marker: string[]): Promise<
   return out;
 }
 
-async function claudeAccount(dir: string, roots: string[]): Promise<string> {
+const email = (v: unknown): string | undefined => {
+  const s = str(v)?.trim();
+  return s && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? s : undefined;
+};
+
+async function claudeEmail(dir: string, roots: string[]): Promise<string | undefined> {
   const inside = await jsonFile(join(dir, ".claude.json"));
   const root = roots.find((r) => resolve(dir) === join(r, ".claude"));
   const outside = root ? await jsonFile(join(root, ".claude.json")) : undefined;
-  return str(obj(inside?.oauthAccount)?.emailAddress) ?? str(obj(outside?.oauthAccount)?.emailAddress) ?? tilde(dir);
+  return email(obj(inside?.oauthAccount)?.emailAddress) ?? email(obj(outside?.oauthAccount)?.emailAddress);
 }
 
-async function codexAccount(dir: string): Promise<string> {
-  const token = str(obj((await jsonFile(join(dir, "auth.json")))?.tokens)?.id_token);
-  const part = token?.split(".")[1];
-  if (part) {
-    try {
-      const email = str(obj(JSON.parse(Buffer.from(part, "base64url").toString("utf8")))?.email);
-      if (email) return email;
-    } catch {}
+async function codexEmail(dir: string): Promise<string | undefined> {
+  const part = str(obj((await jsonFile(join(dir, "auth.json")))?.tokens)?.id_token)?.split(".")[1];
+  if (!part) return undefined;
+  try {
+    return email(obj(JSON.parse(Buffer.from(part, "base64url").toString("utf8")))?.email);
+  } catch {
+    return undefined;
   }
-  return tilde(dir);
 }
 
 function cursorDbCandidates(homes: string[]): string[] {
@@ -84,19 +87,21 @@ export async function discover(o: Overrides): Promise<Discovered> {
   };
 
   const homes = uniq(o.homes);
-  for (const h of homes) if (!(await exists(h))) throw new Error("no folder at " + h);
+  for (const h of homes) if (!(await stat(h).then((s) => s.isDirectory(), () => false))) throw new Error("no folder at " + h);
   const roots = uniq([homedir(), ...homes]);
   const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(roots, /^\.claude([-_.][\w.-]+)?$/, ["projects"])), ...o.claudeDirs]);
   for (const dir of claude) {
     const files = await claudeCodeFiles(dir);
     if (files.length === 0) continue;
-    sources.push({ id: nextId("claude-code"), tool: "claude-code", account: await claudeAccount(dir, roots), path: dir, files: files.length, lastActive: await newestMtime(files) });
+    const mail = await claudeEmail(dir, roots);
+    sources.push({ id: nextId("claude-code"), tool: "claude-code", account: mail ?? tilde(dir), email: mail, path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
   const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(roots, /^\.codex([-_.][\w.-]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
   for (const dir of codex) {
     const files = await codexFiles(dir);
     if (files.length === 0) continue;
-    sources.push({ id: nextId("codex"), tool: "codex", account: await codexAccount(dir), path: dir, files: files.length, lastActive: await newestMtime(files) });
+    const mail = await codexEmail(dir);
+    sources.push({ id: nextId("codex"), tool: "codex", account: mail ?? tilde(dir), email: mail, path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
   const explicit = new Set(o.cursorDbs.map((x) => resolve(x)));
   for (const db of uniq([...cursorDbCandidates(homes), ...o.cursorDbs])) {
@@ -117,7 +122,7 @@ export async function discover(o: Overrides): Promise<Discovered> {
     const bundle = await loadExport(resolve(file));
     const id = nextId(bundle.tool);
     bundles.set(id, bundle);
-    sources.push({ id, tool: bundle.tool, account: bundle.account ?? basename(file), path: resolve(file), files: bundle.conversations.length, lastActive: await newestMtime([resolve(file)]) });
+    sources.push({ id, tool: bundle.tool, account: bundle.account ?? basename(file), email: email(bundle.account), path: resolve(file), files: bundle.conversations.length, lastActive: await newestMtime([resolve(file)]) });
   }
   return { sources, bundles, warnings };
 }
@@ -126,6 +131,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
   const codexRecent = (await Promise.all(sources.filter((s) => s.tool === "codex").map((s) => recentCodexFiles(s.path, c.window.start)))).flat();
   const codexKeep = await pickCodexCopies(codexRecent);
   const claude = claudeReplies();
+  const cursorSeen = new Set<string>();
   for (const s of sources) {
     let done = 0;
     const tick = () => {
@@ -134,7 +140,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     };
     if (s.tool === "claude-code") await readClaudeCode(s, c, tick, claude);
     else if (s.tool === "codex") await readCodex(s, c, tick, codexKeep);
-    else if (s.tool === "cursor") await readCursor(s, c, tick);
+    else if (s.tool === "cursor") await readCursor(s, c, tick, cursorSeen);
     else {
       const b = bundles.get(s.id);
       if (b) readExport(s, b, c, tick);

@@ -69,7 +69,7 @@ export async function probeCursor(path: string): Promise<CursorProbe> {
   }
 }
 
-export async function readCursor(source: Source, c: Collector, onFile: () => void): Promise<void> {
+export async function readCursor(source: Source, c: Collector, onFile: () => void, seen = new Set<string>()): Promise<void> {
   const db = await open(source.path);
   if (!db) return;
   try {
@@ -80,6 +80,8 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
       const data = decode(row.value);
       if (!data) continue;
       const id = str(data.composerId) ?? row.key.slice("composerData:".length);
+      if (seen.has(id)) continue;
+      seen.add(id);
       const created = time(data.createdAt);
       const fallbackModel = str(obj(data.modelConfig)?.modelName) ?? "cursor";
       const bubbles = new Map<string, Json>();

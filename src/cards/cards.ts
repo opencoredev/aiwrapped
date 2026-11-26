@@ -119,9 +119,10 @@ function receipts(w: Wrapped): Frame {
   return { sheet: "signal", body: title("the receipts.", "signal") + (windowNote(w) ? text(windowNote(w), { y: 352, size: 26, font: "monoBold", fill: I, tracking: 0.04 }) : "") + body.join("") };
 }
 
-export function logWindow(w: Wrapped): { from: number; partial: boolean } {
+export function logWindow(w: Wrapped): { from: number; partial: boolean; marks: boolean } {
   const from = w.activeIndexes.length > 0 ? w.firstIndex : 0;
-  return { from, partial: from > 7 };
+  const partial = from > 7;
+  return { from, partial, marks: partial && new Date(Date.UTC(w.year, 0, 1 + from)).getUTCDate() > 1 };
 }
 
 export function periodLabel(w: Wrapped): string {
@@ -184,7 +185,7 @@ function punched(w: Wrapped, today: number): Frame {
       text("NO ACTIVITY", { x: M + 28, y: 1764, size: 30, font: "mono", fill: I }),
       rect(M + 290, 1747, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"'),
       text("NOT YET", { x: M + 316, y: 1764, size: 30, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 486) + '" y1="1766" x2="' + (M + 500) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("BEFORE YOUR LOGS", { x: M + 514, y: 1764, size: 30, font: "mono", fill: I }) : "",
+      logWindow(w).marks ? '<line x1="' + (M + 486) + '" y1="1766" x2="' + (M + 500) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("BEFORE YOUR LOGS", { x: M + 514, y: 1764, size: 30, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }
@@ -481,7 +482,7 @@ function spec(w: Wrapped, today: number): Frame {
       text(periodLabel(w), { y: 430, size: Math.min(80, fit(periodLabel(w), "serif", CW, 80)), font: "serif", fill: I }),
       hline(480, I, 0.85),
       body.join(""),
-      monthGrid(w, M, 1390, CW, 26, 16, false, today),
+      monthGrid(w, M, 1390, CW, 26, 16, logWindow(w).partial, today),
       rect(M, 1730, 12, 16, I, 'rx="2"'),
       text("ACTIVE", { x: M + 22, y: 1746, size: 26, font: "mono", fill: I }),
       rect(M + 150, 1730, 12, 16, S, 'rx="2"'),
@@ -490,7 +491,7 @@ function spec(w: Wrapped, today: number): Frame {
       text("NO ACTIVITY", { x: M + 22, y: 1775, size: 26, font: "mono", fill: I }),
       rect(M + 245, 1761, 10, 10, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'),
       text("NOT YET", { x: M + 265, y: 1775, size: 26, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 410) + '" y1="1777" x2="' + (M + 422) + '" y2="1755" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("BEFORE YOUR LOGS", { x: M + 434, y: 1775, size: 26, font: "mono", fill: I }) : "",
+      logWindow(w).marks ? '<line x1="' + (M + 410) + '" y1="1777" x2="' + (M + 422) + '" y2="1755" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("BEFORE YOUR LOGS", { x: M + 434, y: 1775, size: 26, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }

@@ -91,6 +91,7 @@ function isWrapped(v: unknown): v is Wrapped {
     numArr(v.activeIndexes) && (v.activeIndexes as number[]).every((i) => Number.isInteger(i) && i < daysInYear) &&
     Array.isArray(v.sessionKeys) && v.sessionKeys.length === v.sessions && v.sessionKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k)) &&
     nums(v, ["toolCount", "accountCount"]) &&
+    Array.isArray(v.accountKeys) && v.accountKeys.length === v.accountCount && v.accountKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k)) &&
     nums(v, ["prompts", "agentPrompts", "replies", "sessions", "activeDays", "daysInYear", "peakHour", "lateNight", "weekend", "lateNightPct", "weekendPct", "wordsTyped", "wordsRead", "avgPromptWords", "cost", "costExact", "firstIndex", "lastIndex"]) &&
     nums(v.tokens, ["input", "output", "cacheRead", "cacheWrite", "total"]) &&
     nums(v.code, ["added", "removed", "toolCalls", "shell"]) &&
@@ -119,6 +120,7 @@ function consistent(w: Wrapped): boolean {
     (idx.length === 0 || (w.firstIndex === idx[0] && w.lastIndex === idx[idx.length - 1])) &&
     t.total === t.input + t.output + t.cacheRead + t.cacheWrite &&
     new Set(w.sessionKeys).size === w.sessionKeys.length &&
+    new Set(w.accountKeys).size === w.accountKeys.length &&
     w.daysInYear === daysInYear(w.year) &&
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((m) => w.months[m] === total(w.days.filter((_, i) => new Date(Date.UTC(w.year, 0, 1 + i)).getUTCMonth() === m))) &&
     [0, 1, 2, 3, 4, 5, 6].every((d) => w.weekdays[d] === total(w.days.filter((_, i) => (new Date(Date.UTC(w.year, 0, 1 + i)).getUTCDay() + 6) % 7 === d))) &&
@@ -259,6 +261,7 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
   } finally {
     rmSync(lock, { force: true });
     locked = false;
+    await new Promise((r) => setImmediate(r));
   }
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);

@@ -3,8 +3,8 @@ import { seeded } from "./cards/svg.js";
 import type { Source } from "./types.js";
 
 export const SAMPLE_SOURCES: Source[] = [
-  { id: "claude-code", tool: "claude-code", account: "sample", path: "sample", files: 0, lastActive: null },
-  { id: "claude-code-2", tool: "claude-code", account: "sample-work", path: "sample", files: 0, lastActive: null },
+  { id: "claude-code", tool: "claude-code", account: "sample", email: "you@home.dev", path: "sample", files: 0, lastActive: null },
+  { id: "claude-code-2", tool: "claude-code", account: "sample-work", email: "you@work.dev", path: "sample", files: 0, lastActive: null },
   { id: "codex", tool: "codex", account: "sample", path: "sample", files: 0, lastActive: null },
   { id: "cursor", tool: "cursor", account: "sample", path: "sample", files: 0, lastActive: null },
   { id: "chatgpt", tool: "chatgpt", account: "sample", path: "sample", files: 0, lastActive: null },

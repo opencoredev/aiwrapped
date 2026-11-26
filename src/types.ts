@@ -12,6 +12,7 @@ export interface Source {
   id: string;
   tool: ToolKind;
   account: string;
+  email?: string;
   path: string;
   files: number;
   lastActive: number | null;

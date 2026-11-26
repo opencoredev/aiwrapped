@@ -15,6 +15,7 @@ export interface Wrapped {
   sources: SourceStat[];
   toolCount: number;
   accountCount: number;
+  accountKeys: string[];
   prompts: number;
   agentPrompts: number;
   replies: number;
@@ -100,11 +101,8 @@ export function sourceLabels(sources: { id: string; tool: ToolKind }[]): Map<str
   return out;
 }
 
-function countAccounts(list: { tool: ToolKind; account: string }[]): number {
-  const known = new Set(list.filter((s) => s.account.includes("@")).map((s) => s.tool + "\0" + s.account.toLowerCase()));
-  const unknown = new Set(list.filter((s) => !s.account.includes("@")).map((s) => s.tool));
-  return known.size + unknown.size;
-}
+export const accountKey = (tool: ToolKind, email: string | undefined): string =>
+  createHash("sha256").update("aiwrapped-account\0" + tool + "\0" + (email?.toLowerCase() ?? "")).digest("hex").slice(0, 12);
 
 const top = <K>(m: Map<K, number>): [K, number][] => [...m.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
 const inc = <K>(m: Map<K, number>, k: K, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
@@ -235,6 +233,8 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     .filter((s) => s.prompts + s.replies > 0)
     .sort((a, b) => b.share - a.share || a.label.localeCompare(b.label));
 
+  const accountKeys = [...new Set(sourceStats.map((s) => accountKey(s.tool, sources.find((x) => x.id === s.id)?.email)))].sort();
+
   let longest = { prompts: 0, replies: 0 };
   for (const s of [...sessions.values()]) if (s.prompts + s.replies > longest.prompts + longest.replies) longest = s;
 
@@ -246,7 +246,8 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     timeZone: opts.timeZone,
     sources: sourceStats,
     toolCount: new Set(sourceStats.map((s) => s.tool)).size,
-    accountCount: countAccounts(sourceStats.map((s) => ({ tool: s.tool, account: sources.find((x) => x.id === s.id)?.account ?? "" }))),
+    accountCount: accountKeys.length,
+    accountKeys,
     prompts,
     agentPrompts,
     replies,

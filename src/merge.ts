@@ -14,6 +14,7 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
     if (overlap > 0) throw new Error(overlap + " sessions show up in more than one of those files, so it looks like the same history twice. merge each machine once.");
     for (const k of w.sessionKeys) seen.add(k);
   }
+  const accountKeys = [...new Set(list.flatMap((w) => w.accountKeys))].sort();
   const sources = list.flatMap((w, m) => w.sources.map((s) => ({ ...s, id: "m" + (m + 1) + ":" + s.id })));
   const labels = sourceLabels(sources);
   const prompts = sum(list.map((w) => w.prompts));
@@ -46,7 +47,8 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
         .map((s) => ({ ...s, label: labels.get(s.id) ?? s.label, share: activity > 0 ? (s.prompts + s.replies) / activity : 0 }))
         .sort((a, b) => b.share - a.share || a.label.localeCompare(b.label)),
       toolCount: new Set(sources.map((s) => s.tool)).size,
-      accountCount: sources.length,
+      accountCount: accountKeys.length,
+      accountKeys,
       prompts,
       agentPrompts: sum(list.map((w) => w.agentPrompts)),
       replies,
