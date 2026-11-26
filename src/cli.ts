@@ -132,7 +132,8 @@ function consistent(w: Wrapped): boolean {
 }
 
 function asWrapped(raw: unknown, file: string): Wrapped {
-  const v = isObj(raw) && raw.accountKeys === undefined ? { ...raw, accountKeys: [] } : raw;
+  const legacy = isObj(raw) && (raw.accountKeys === undefined || (Array.isArray(raw.accountKeys) && raw.accountKeys.length > 0 && raw.accountKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k))));
+  const v = legacy ? { ...raw, accountKeys: [] } : raw;
   if (!isWrapped(v) || !consistent(v)) throw new Error(file + " isn't a wrapped.json from this version of aiwrapped. make it again with `npx aiwrapped`.");
   return v;
 }

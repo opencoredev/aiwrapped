@@ -76,17 +76,22 @@ export async function pickCursorCopies(paths: string[]): Promise<Map<string, str
     if (!db) continue;
     try {
       const rows = db.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'").all() as Row[];
-      const count = db.prepare("SELECT count(*) AS n, coalesce(sum(length(value)), 0) AS b FROM cursorDiskKV WHERE key LIKE ?");
+      const stored = db.prepare("SELECT length(value) AS b FROM cursorDiskKV WHERE key = ?");
       for (const row of rows) {
         const data = decode(row.value);
         if (!data) continue;
         const id = str(data.composerId) ?? row.key.slice("composerData:".length);
-        const ids = new Set([...arr(data.conversation), ...arr(data.fullConversationHeadersOnly)].map((b) => str(obj(b)?.bubbleId)).filter((b) => b !== undefined));
-        const stored = obj(count.get("bubbleId:" + id + ":%"));
-        const bubbles = Math.max(ids.size, num(stored?.n));
-        const bytes = (row.value?.length ?? 0) + num(stored?.b);
+        const usable = new Set(arr(data.conversation).map((b, i) => str(obj(b)?.bubbleId) ?? "inline:" + i));
+        let bytes = row.value?.length ?? 0;
+        for (const h of arr(data.fullConversationHeadersOnly)) {
+          const bid = str(obj(h)?.bubbleId);
+          const found = bid ? obj(stored.get("bubbleId:" + id + ":" + bid)) : undefined;
+          if (!bid || !found) continue;
+          usable.add(bid);
+          bytes += num(found.b);
+        }
         const cur = best.get(id);
-        if (!cur || bubbles > cur.bubbles || (bubbles === cur.bubbles && bytes > cur.bytes)) best.set(id, { path, bubbles, bytes });
+        if (!cur || usable.size > cur.bubbles || (usable.size === cur.bubbles && bytes > cur.bytes)) best.set(id, { path, bubbles: usable.size, bytes });
       }
     } catch {
       continue;

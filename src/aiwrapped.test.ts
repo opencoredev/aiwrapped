@@ -461,6 +461,34 @@ describe("other machines", () => {
       expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 2000000]);
     }
   });
+  it("scores cursor copies by the bubbles the reader can use", async () => {
+    const make = (d: string, rows: Record<string, unknown>) => {
+      const dir = join(root, d);
+      mkdirSync(dir, { recursive: true });
+      const db = new DatabaseSync(join(dir, "state.vscdb"));
+      db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+      for (const [k, v] of Object.entries(rows)) db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
+      db.close();
+      return join(dir, "state.vscdb");
+    };
+    const at = "2026-10-09T16:00:00Z";
+    const hollow = make("cur-hollow", { "composerData:h": { composerId: "h", createdAt: Date.parse(at), conversation: [], fullConversationHeadersOnly: ["1", "2", "3", "4", "5", "6"].map((b) => ({ bubbleId: "b" + b })) }, "bubbleId:h:b1": { type: 1, text: "go", createdAt: at }, "bubbleId:h:b2": { type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } } });
+    const whole = make("cur-whole", { "composerData:h": { composerId: "h", createdAt: Date.parse(at), conversation: [{ type: 1, text: "go", createdAt: at }, { type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } }, { type: 1, text: "again", createdAt: at }, { type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } }] } });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [hollow, whole], imports: [], homes: [] });
+    const mine = found.sources.filter((s) => s.path === hollow || s.path === whole);
+    const c = new Collector(window);
+    await collect(mine, found.bundles, c, () => {});
+    expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 2000000]);
+  });
+  it("keeps a known account when an identity-free copy supplies its messages", () => {
+    const c = new Collector(window);
+    const known: Source = { id: "claude-code", tool: "claude-code", account: "a@x.dev", email: "a@x.dev", path: "k", files: 1, lastActive: Date.parse("2026-10-01T00:00:00Z") };
+    const other: Source = { id: "claude-code-2", tool: "claude-code", account: "b@x.dev", email: "b@x.dev", path: "o", files: 1, lastActive: Date.parse("2026-10-01T00:00:00Z") };
+    const copy: Source = { id: "claude-code-3", tool: "claude-code", account: "copy", path: "c", files: 1, lastActive: Date.parse("2026-10-01T00:00:00Z") };
+    c.message(copy, { ts: Date.parse("2026-10-01T12:00:00Z"), session: "s", role: "user", byAgent: false, text: "hi", model: null });
+    c.message(other, { ts: Date.parse("2026-10-02T12:00:00Z"), session: "t", role: "user", byAgent: false, text: "hi", model: null });
+    expect(computeStats(c, [known, other, copy], { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") }).accountCount).toBe(2);
+  });
   it("reads a cursor chat copied to two machines once", async () => {
     const dbs = ["cur-a", "cur-b"].map((d) => {
       const dir = join(root, d);
@@ -497,6 +525,7 @@ describe("stats and cards", () => {
     expect(m.tokens.total).toBe(a.tokens.total + b.tokens.total);
     expect(m.accountCount).toBe(4);
     expect(mergeWrapped([a, { ...b, accountKeys: [...a.accountKeys], accountCount: a.accountKeys.length }], { roast: false, now: 0, name: null }).accountCount).toBe(a.accountCount);
+    expect(() => mergeWrapped([a, { ...b, accountKeys: [] }], { roast: false, now: 0, name: null })).toThrow(/older aiwrapped/);
     expect(m.activeDays).toBe(new Set([...a.activeIndexes, ...b.activeIndexes]).size);
     expect(m.sources.map((s) => s.label).sort()).toEqual(["chatgpt", "claude code", "codex", "cursor"]);
     expect(() => mergeWrapped([a, a], { roast: false, now: 0, name: null })).toThrow(/same history/);
