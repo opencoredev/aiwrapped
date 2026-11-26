@@ -180,7 +180,7 @@ async function main(): Promise<void> {
     const saved: Saved = isObj(raw) ? { renderedAt: typeof raw.renderedAt === "number" ? raw.renderedAt : undefined, options: isObj(raw.options) ? { roast: raw.options.roast === true, hideProjects: raw.options.hideProjects === true } : undefined } : {};
     const roast = values.roast ?? saved.options?.roast ?? false;
     const base = { ...w, name: name ?? w.name };
-    await writeOut(roast && w.roasts.length === 0 ? finish(base, true, saved.renderedAt ?? now) : base, resolve(values.out ?? "aiwrapped-" + w.year), {
+    await writeOut(roast ? finish(base, true, saved.renderedAt ?? now) : base, resolve(values.out ?? "aiwrapped-" + w.year), {
       roast,
       hideProjects: values["hide-projects"] ?? saved.options?.hideProjects ?? false,
       now: saved.renderedAt ?? now,

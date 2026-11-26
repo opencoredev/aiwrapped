@@ -115,7 +115,7 @@ function receipts(w: Wrapped): Frame {
       i < 2 ? hline(y + 390, I, 0.85) : "",
     ].join("");
   });
-  return { sheet: "signal", body: title("the receipts.", "signal") + (windowNote(w) ? text(windowNote(w), { x: W - M, y: 300, size: 24, font: "monoBold", fill: I, anchor: "end", tracking: 0.04 }) : "") + body.join("") };
+  return { sheet: "signal", body: title("the receipts.", "signal") + (windowNote(w) ? text(windowNote(w), { y: 352, size: 26, font: "monoBold", fill: I, tracking: 0.04 }) : "") + body.join("") };
 }
 
 export function logWindow(w: Wrapped): { from: number; partial: boolean } {
@@ -165,13 +165,13 @@ function punched(w: Wrapped, today: number): Frame {
     sheet: "paper",
     body: [
       title("your year, punched.", "paper"),
-      windowNote(w) ? text(windowNote(w), { y: 360, size: 26, font: "monoBold", fill: S, tracking: 0.04 }) : "",
-      text(value, { y: 560, size: fit(value, "display", CW * 0.45, 260), font: "display", fill: I }),
-      text("DAYS WITH AI", { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 470, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
-      text("LONGEST STREAK " + w.longestStreak.days, { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 520, size: 30, font: "mono", fill: I, tracking: 0.06 }),
-      text("BIGGEST DAY " + upper(dayLabel(w.year, w.busiestDay.index)), { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 560, size: 30, font: "mono", fill: I, tracking: 0.06 }),
-      hline(630, I, 0.85),
-      monthGrid(w, M, 720, CW, 82, 52, true, today),
+      windowNote(w) ? text(windowNote(w), { y: 354, size: 26, font: "monoBold", fill: S, tracking: 0.04 }) : "",
+      text(value, { y: 610, size: fit(value, "display", CW * 0.45, 260), font: "display", fill: I }),
+      text("DAYS WITH AI", { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 520, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
+      text("LONGEST STREAK " + w.longestStreak.days, { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 570, size: 30, font: "mono", fill: I, tracking: 0.06 }),
+      text("BIGGEST DAY " + upper(dayLabel(w.year, w.busiestDay.index)), { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 610, size: 30, font: "mono", fill: I, tracking: 0.06 }),
+      hline(670, I, 0.85),
+      monthGrid(w, M, 750, CW, 80, 50, true, today),
       hline(1680, I, 0.85),
       rect(M, 1712, 14, 34, I, 'rx="2"'),
       text("ACTIVE", { x: M + 28, y: 1740, size: 24, font: "mono", fill: I }),
