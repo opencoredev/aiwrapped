@@ -55,7 +55,7 @@ rsync -a -m \
 npx aiwrapped --include ./other-box
 ```
 
-That copies only the chat logs aiwrapped reads (Claude Code's `projects` and Codex's `sessions` from every `~/.claude*` and `~/.codex*` folder), and skips config files, keys, debug logs and history. The logs are your full chats, so anything you pasted into them comes along: keep the copy on your own machines and delete it when you're done. Everything is read in one pass, so a session copied to two machines counts once. Copied folders carry no account info, so they don't add accounts to your count. Cursor keeps its sign-in token in the same database as its chats, so leave it out. `npx aiwrapped merge` still joins `wrapped.json` files made on each machine.
+That copies only the chat logs aiwrapped reads (Claude Code's `projects` and Codex's `sessions` from every `~/.claude*` and `~/.codex*` folder), and skips config files, keys, debug logs and history. The logs are your full chats, so anything you pasted into them comes along: keep the copy on your own machines and delete it when you're done. Everything is read in one pass, so a session copied to two machines counts once. Copied folders carry no account info, so they don't add accounts to your count. The recipe can also copy a few oddly named folders that aiwrapped then skips, and that's harmless. Cursor keeps its sign-in token in the same database as its chats, so leave it out. `npx aiwrapped merge` still joins `wrapped.json` files made on each machine.
 
 ## The cards
 

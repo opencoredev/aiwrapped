@@ -4,8 +4,8 @@ import { basename, join, resolve } from "node:path";
 import type { Collector } from "./collector.js";
 import { exists, newestMtime, obj, str } from "./fsutil.js";
 import { claudeCodeFiles, claudeReplies, flushClaudeReplies, readClaudeCode } from "./sources/claude-code.js";
-import { codexFiles, pickCodexCopies, readCodex, recentCodexFiles } from "./sources/codex.js";
-import { pickCursorCopies, probeCursor, readCursor } from "./sources/cursor.js";
+import { codexFiles, pickCodexCopies, readCodex } from "./sources/codex.js";
+import { cursorChats, flushCursorChats, probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
 import type { Source, ToolKind } from "./types.js";
 
@@ -89,14 +89,14 @@ export async function discover(o: Overrides): Promise<Discovered> {
   const homes = uniq(o.homes);
   for (const h of homes) if (!(await stat(h).then((s) => s.isDirectory(), () => false))) throw new Error("no folder at " + h);
   const roots = uniq([homedir(), ...homes]);
-  const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(roots, /^\.claude([-_.][^ /]+)?$/, ["projects"])), ...o.claudeDirs]);
+  const claude = uniq([...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : []), ...(await homeDirs(roots, /^\.claude([-_.][\w.-]+)?$/, ["projects"])), ...o.claudeDirs]);
   for (const dir of claude) {
     const files = await claudeCodeFiles(dir);
     if (files.length === 0) continue;
     const mail = await claudeEmail(dir, roots);
     sources.push({ id: nextId("claude-code"), tool: "claude-code", account: mail ?? tilde(dir), email: mail, path: dir, files: files.length, lastActive: await newestMtime(files) });
   }
-  const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(roots, /^\.codex([-_.][^ /]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
+  const codex = uniq([...(process.env.CODEX_HOME ? [process.env.CODEX_HOME] : []), ...(await homeDirs(roots, /^\.codex([-_.][\w.-]+)?$/, ["sessions", "archived_sessions"])), ...o.codexDirs]);
   for (const dir of codex) {
     const files = await codexFiles(dir);
     if (files.length === 0) continue;
@@ -129,13 +129,12 @@ export async function discover(o: Overrides): Promise<Discovered> {
 
 export async function collect(sources: Source[], bundles: Map<string, ExportBundle>, c: Collector, onProgress: (source: Source, done: number) => void): Promise<void> {
   const owner = new Map<string, string>();
-  const codexRecent = (await Promise.all(sources.filter((s) => s.tool === "codex").map(async (s) => {
-    const files = await recentCodexFiles(s.path, c.window.start);
+  const codex = (await Promise.all(sources.filter((s) => s.tool === "codex").map(async (s) => {
+    const files = await codexFiles(s.path);
     for (const f of files) owner.set(f, s.id);
     return files;
   }))).flat();
-  const codexCopies = await pickCodexCopies(codexRecent);
-  for (const s of sources) if (s.tool === "cursor") owner.set(s.path, s.id);
+  const codexCopies = await pickCodexCopies(codex, (ts) => c.inWindow(ts));
   const mark = (paths: string[]) => {
     for (const p of paths) {
       const id = owner.get(p);
@@ -143,7 +142,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     }
   };
   const claude = claudeReplies();
-  const cursorCopies = await pickCursorCopies(sources.filter((s) => s.tool === "cursor").map((s) => s.path), c.window);
+  const cursor = cursorChats();
   for (const s of sources) {
     let done = 0;
     const tick = () => {
@@ -152,7 +151,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     };
     if (s.tool === "claude-code") await readClaudeCode(s, c, tick, claude);
     else if (s.tool === "codex") await readCodex(s, c, tick, codexCopies, mark);
-    else if (s.tool === "cursor") await readCursor(s, c, tick, cursorCopies, mark);
+    else if (s.tool === "cursor") await readCursor(s, c, tick, cursor);
     else {
       const b = bundles.get(s.id);
       if (b) readExport(s, b, c, tick);
@@ -160,4 +159,5 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     onProgress(s, s.files);
   }
   flushClaudeReplies(claude, c);
+  flushCursorChats(cursor, c);
 }

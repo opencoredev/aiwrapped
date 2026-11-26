@@ -1,7 +1,4 @@
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
 import type { Collector } from "../collector.js";
 import { arr, forEachLine, obj, parseJson, pool, str, time, walk, type Json } from "../fsutil.js";
 import { countPatchLines, isAgentSent, isInjected, projectName } from "../text.js";
@@ -94,68 +91,51 @@ function prompts(seq: Turn[]): { ts: number; text: string }[] {
 
 const QUIET_EVENTS = new Set(["user_message", "token_count", "task_started", "thread_settings_applied", "turn_context", "world_state"]);
 
-export async function hasActivityIn(file: string, inWindow: (ts: number) => boolean): Promise<boolean> {
-  const input = createReadStream(file, { encoding: "utf8" });
-  const rl = createInterface({ input, crlfDelay: Infinity });
-  try {
-    for await (const line of rl) {
-      const o = obj(parseJson(line));
-      if (o && obj(o.payload) && inWindow(time(o.timestamp))) return true;
-    }
-  } finally {
-    rl.close();
-    input.destroy();
-  }
-  return false;
-}
+const ignoreMissing = (e: unknown): false => {
+  if (obj(e)?.code === "ENOENT") return false;
+  throw e;
+};
 
-async function sessionId(file: string): Promise<string> {
-  const input = createReadStream(file, { encoding: "utf8" });
-  const rl = createInterface({ input, crlfDelay: Infinity });
-  let seen = 0;
-  try {
-    for await (const line of rl) {
-      const o = obj(parseJson(line));
-      if (o?.type === "session_meta") return str(obj(o.payload)?.id) ?? file;
-      if (++seen > 20) break;
-    }
-  } finally {
-    rl.close();
-    input.destroy();
-  }
-  return file;
+async function survey(file: string, inWindow: (ts: number) => boolean): Promise<{ id: string; inWindow: number; records: number } | null> {
+  let id: string | undefined;
+  let within = 0;
+  let records = 0;
+  const read = await forEachLine(file, (line) => {
+    const o = obj(parseJson(line));
+    const p = obj(o?.payload);
+    if (!o || !p) return;
+    records++;
+    if (inWindow(time(o.timestamp))) within++;
+    if (o.type === "session_meta") id ??= str(p.id);
+  }).then(() => true, ignoreMissing);
+  if (!read) return null;
+  return { id: id ?? file, inWindow: within, records };
 }
 
 export interface CodexCopies { keep: Set<string>; holders: Map<string, string[]> }
 
-export async function pickCodexCopies(files: string[]): Promise<CodexCopies> {
-  const best = new Map<string, { file: string; size: number }>();
-  const byId = new Map<string, string[]>();
+export async function pickCodexCopies(files: string[], inWindow: (ts: number) => boolean): Promise<CodexCopies> {
+  const byId = new Map<string, { file: string; inWindow: number; records: number }[]>();
   await pool(files, 8, async (file) => {
-    const s = await stat(file).catch(() => null);
-    if (!s) return;
-    const id = await sessionId(file);
-    byId.set(id, [...(byId.get(id) ?? []), file]);
-    const cur = best.get(id);
-    if (!cur || s.size > cur.size || (s.size === cur.size && file < cur.file)) best.set(id, { file, size: s.size });
+    const s = await survey(file, inWindow);
+    if (!s || s.inWindow === 0) return;
+    byId.set(s.id, [...(byId.get(s.id) ?? []), { file, inWindow: s.inWindow, records: s.records }]);
   });
-  return { keep: new Set([...best.values()].map((b) => b.file)), holders: new Map([...best].map(([id, b]) => [b.file, byId.get(id) ?? [b.file]])) };
-}
-
-export async function recentCodexFiles(dir: string, since: number): Promise<string[]> {
-  const out: string[] = [];
-  for (const f of await codexFiles(dir)) {
-    const s = await stat(f).catch(() => null);
-    if (s && s.mtimeMs >= since) out.push(f);
+  const keep = new Set<string>();
+  const holders = new Map<string, string[]>();
+  for (const copies of byId.values()) {
+    const [best] = copies.sort((a, b) => b.inWindow - a.inWindow || b.records - a.records || (a.file < b.file ? -1 : 1));
+    if (!best) continue;
+    keep.add(best.file);
+    holders.set(best.file, copies.map((x) => x.file));
   }
-  return out;
+  return { keep, holders };
 }
 
 export async function readCodex(source: Source, c: Collector, onFile: () => void, copies?: CodexCopies, onActive?: (files: string[]) => void): Promise<void> {
   const all = await codexFiles(source.path);
-  const picked = copies ?? (await pickCodexCopies(await recentCodexFiles(source.path, c.window.start)));
-  const keep = picked.keep;
-  const files = all.filter((f) => keep.has(f));
+  const picked = copies ?? (await pickCodexCopies(all, (ts) => c.inWindow(ts)));
+  const files = all.filter((f) => picked.keep.has(f));
   for (let i = files.length; i < all.length; i++) onFile();
   await pool(files, 6, async (file) => {
     onFile();
@@ -165,13 +145,11 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
     let byAgent = false;
     let prev: Totals = { input: 0, cached: 0, output: 0 };
     const seq: Turn[] = [];
-    let active = false;
-    await forEachLine(file, (line) => {
+    const read = await forEachLine(file, (line) => {
       const o = obj(parseJson(line));
       const p = obj(o?.payload);
       if (!o || !p) return;
       const ts = time(o.timestamp);
-      if (c.inWindow(ts)) active = true;
       if (o.type === "session_meta") {
         session = str(p.id) ?? session;
         proj = projectName(str(p.cwd)) ?? proj;
@@ -221,11 +199,9 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
           c.edit(source, ts, added, removed);
         }
       }
-    });
+    }).then(() => true, ignoreMissing);
+    if (!read) return;
     for (const u of prompts(seq)) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
-    if (!active || !onActive) return;
-    const live: string[] = [];
-    for (const f of picked.holders.get(file) ?? [file]) if (f === file || (await hasActivityIn(f, (ts) => c.inWindow(ts)))) live.push(f);
-    onActive(live);
+    onActive?.(picked.holders.get(file) ?? [file]);
   });
 }

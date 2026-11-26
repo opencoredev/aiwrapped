@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { strToU8, zipSync } from "fflate";
@@ -500,6 +500,7 @@ describe("other machines", () => {
       const c = new Collector(window);
       await collect(mine, found.bundles, c, () => {});
       expect(c.messages.filter((m) => m.role === "user").length).toBe(1);
+      expect([c.messages.filter((m) => m.role === "assistant").length, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([1, 1000000]);
     }
   });
   it("keeps a known account when an identity-free copy supplies its messages", async () => {
@@ -537,6 +538,94 @@ describe("other machines", () => {
     const c = new Collector(window);
     await collect(mine, found.bundles, c, () => {});
     expect([c.messages.filter((m) => m.role === "user").length, c.usage.reduce((n, u) => n + u.input + u.output, 0)]).toEqual([1, 2000000]);
+  });
+});
+
+describe("copies of one session", () => {
+  const stats = (c: Collector, sources: Source[]) => computeStats(c, sources, { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") });
+  const codexHome = (name: string, email: string, rows: unknown[]) => {
+    const dir = join(root, name);
+    const d = join(dir, "sessions", "2026", "01", "01");
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "rollout-same.jsonl"), jsonl(rows));
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ tokens: { id_token: "h." + Buffer.from(JSON.stringify({ email })).toString("base64url") + ".s" } }));
+    return { dir, file: join(d, "rollout-same.jsonl") };
+  };
+  const codexRows = (id: string, prompts: string[]) => [{ timestamp: prompts[0], type: "session_meta", payload: { id } }, ...prompts.map((ts, i) => ({ timestamp: ts, type: "event_msg", payload: { type: "user_message", message: "prompt " + i } }))];
+  const collectCodex = async (dirs: string[], onProgress: () => void = () => {}) => {
+    const found = await discover({ claudeDirs: [], codexDirs: dirs, cursorDbs: [], imports: [], homes: [] });
+    const mine = found.sources.filter((s) => dirs.includes(s.path));
+    const c = new Collector(window);
+    await collect(mine, found.bundles, c, onProgress);
+    return stats(c, mine);
+  };
+  const cursorDb = (name: string, rows: Record<string, unknown>) => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, "state.vscdb"));
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    for (const [k, v] of Object.entries(rows)) db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
+    db.close();
+    return join(dir, "state.vscdb");
+  };
+  it("keeps the in-window codex copy when a larger prior-year copy is newer", async () => {
+    const current = codexHome("cx-cur", "now@x.dev", codexRows("same-1", ["2026-02-01T12:00:00Z"]));
+    const prior = codexHome("cx-prior", "then@x.dev", codexRows("same-1", ["2025-02-01T12:00:00Z", "2025-02-02T12:00:00Z", "2025-02-03T12:00:00Z", "2025-02-04T12:00:00Z"]));
+    const early = new Date("2026-03-01T00:00:00Z");
+    const late = new Date("2026-11-01T00:00:00Z");
+    for (const [a, b] of [[early, late], [late, early]] as const) {
+      utimesSync(current.file, a, a);
+      utimesSync(prior.file, b, b);
+      const w = await collectCodex([current.dir, prior.dir]);
+      expect([w.prompts, w.accountCount]).toEqual([1, 1]);
+    }
+  });
+  it("counts the account of a codex copy with an in-window prompt and an old mtime", async () => {
+    const rows = codexRows("same-2", ["2026-04-01T12:00:00Z"]);
+    const fresh = codexHome("cx-fresh", "fresh@x.dev", rows);
+    const stale = codexHome("cx-stale", "stale@x.dev", rows);
+    const old = new Date("2024-01-01T00:00:00Z");
+    utimesSync(stale.file, old, old);
+    const w = await collectCodex([fresh.dir, stale.dir]);
+    expect([w.prompts, w.accountCount]).toEqual([1, 2]);
+  });
+  it("keeps collecting when a losing codex copy is deleted mid-collection", async () => {
+    const winner = codexHome("cx-win", "win@x.dev", codexRows("same-3", ["2026-05-01T12:00:00Z", "2026-05-02T12:00:00Z"]));
+    const loser = codexHome("cx-lose", "lose@x.dev", codexRows("same-3", ["2026-05-01T12:00:00Z"]));
+    const w = await collectCodex([winner.dir, loser.dir], () => rmSync(loser.file, { force: true }));
+    expect(w.prompts).toBe(2);
+  });
+  it("merges every distinct bubble from partial cursor copies", async () => {
+    const at = (d: string) => Date.parse("2026-09-0" + d + "T16:00:00Z");
+    const u1 = { bubbleId: "u1", type: 1, text: "plan it", createdAt: at("1") };
+    const a1 = { bubbleId: "a1", type: 2, text: "ok", tokenCount: { inputTokens: 100, outputTokens: 0 } };
+    const extraPrompt = cursorDb("cur-part-a", { "composerData:part": { composerId: "part", createdAt: at("1"), conversation: [u1, a1, { bubbleId: "u2", type: 1, text: "now ship it", createdAt: at("2") }, { bubbleId: "a2", type: 2, text: "shipped", tokenCount: { inputTokens: 200, outputTokens: 0 } }] } });
+    const moreReplies = cursorDb("cur-part-b", {
+      "composerData:part": { composerId: "part", createdAt: at("1"), fullConversationHeadersOnly: ["u1", "a1", "a3", "a4"].map((bubbleId) => ({ bubbleId })) },
+      "bubbleId:part:u1": u1,
+      "bubbleId:part:a1": a1,
+      "bubbleId:part:a3": { type: 2, text: "also this", tokenCount: { inputTokens: 400, outputTokens: 0 } },
+      "bubbleId:part:a4": { type: 2, text: "and this", tokenCount: { inputTokens: 800, outputTokens: 0 } },
+    });
+    for (const order of [[extraPrompt, moreReplies], [moreReplies, extraPrompt]]) {
+      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, imports: [], homes: [] });
+      const mine = found.sources.filter((s) => order.includes(s.path));
+      const c = new Collector(window);
+      await collect(mine, found.bundles, c, () => {});
+      const w = stats(c, mine);
+      expect([w.prompts, w.replies, w.sessions, c.usage.reduce((n, u) => n + u.input, 0)]).toEqual([2, 4, 1, 1500]);
+    }
+  });
+  it("counts the untimed reply of a cursor chat resumed this year", async () => {
+    const db = cursorDb("cur-resumed", { "composerData:back": { composerId: "back", createdAt: Date.parse("2025-12-01T16:00:00Z"), conversation: [
+      { bubbleId: "u0", type: 1, text: "start", createdAt: Date.parse("2025-12-01T16:00:00Z") },
+      { bubbleId: "a0", type: 2, text: "ok", tokenCount: { inputTokens: 50, outputTokens: 0 } },
+      { bubbleId: "u1", type: 1, text: "back at it", createdAt: Date.parse("2026-02-01T16:00:00Z") },
+      { bubbleId: "a1", type: 2, text: "welcome back", tokenCount: { inputTokens: 700, outputTokens: 30 } },
+    ] } });
+    const c = new Collector(window);
+    await readCursor({ id: "cursor", tool: "cursor", account: "x", path: db, files: 0, lastActive: null }, c, () => {});
+    expect([c.messages.filter((m) => m.role === "user").length, c.messages.filter((m) => m.role === "assistant").length, c.usage.reduce((n, u) => n + u.input + u.output, 0)]).toEqual([1, 1, 730]);
   });
 });
 

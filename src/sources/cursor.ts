@@ -79,48 +79,71 @@ function usableBubbles(data: Json, id: string, bubble: { get(...a: unknown[]): u
     const bid = str(obj(h)?.bubbleId);
     if (!bid) continue;
     const b = decode(obj(bubble.get("bubbleId:" + id + ":" + bid))?.value);
-    if (b) bubbles.set(bid, reconcile(bubbles.get(bid), b));
+    if (b) bubbles.set(bid, { ...reconcile(bubbles.get(bid), b), bubbleId: bid });
   }
   return [...bubbles.values()].filter((b) => (b.type === 1 && (str(b.text) ?? "").trim() !== "") || b.type === 2);
 }
 
-const composerId = (data: Json, key: string): string => str(data.composerId) ?? key.slice("composerData:".length);
+interface Entry { id: string | undefined; bubble: Json; holders: Set<Source> }
 
-export interface CursorCopies { owner: Map<string, string>; holders: Map<string, string[]> }
+interface Chat { created: number; model: string | undefined; entries: Entry[]; byId: Map<string, Entry>; byContent: Map<string, Entry> }
 
-export async function pickCursorCopies(paths: string[], window: { start: number; end: number }): Promise<CursorCopies> {
-  const best = new Map<string, { path: string; inWindow: number; bubbles: number; bytes: number }>();
-  const within = (ts: number) => Number.isFinite(ts) && ts >= window.start && ts < window.end;
-  const holders = new Map<string, string[]>();
-  for (const path of paths) {
-    const db = await open(path);
-    if (!db) continue;
-    try {
-      const rows = db.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'").all() as Row[];
-      const bubble = db.prepare("SELECT value FROM cursorDiskKV WHERE key = ?");
-      for (const row of rows) {
-        const data = decode(row.value);
-        if (!data) continue;
-        const id = composerId(data, row.key);
-        const usable = usableBubbles(data, id, bubble);
-        const created = time(data.createdAt);
-        const inWindow = usable.filter((b) => within(Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : created)).length;
-        const bytes = usable.reduce((n, b) => n + JSON.stringify(b).length, 0);
-        if (inWindow > 0) holders.set(id, [...(holders.get(id) ?? []), path]);
-        const cur = best.get(id);
-        const better = !cur || inWindow > cur.inWindow || (inWindow === cur.inWindow && (usable.length > cur.bubbles || (usable.length === cur.bubbles && bytes > cur.bytes)));
-        if (better) best.set(id, { path, inWindow, bubbles: usable.length, bytes });
-      }
-    } catch {
-      continue;
-    } finally {
-      db.close();
+export type CursorChats = Map<string, Chat>;
+
+export const cursorChats = (): CursorChats => new Map();
+
+const timed = (b: Json): boolean => Number.isFinite(time(b.createdAt));
+
+function absorb(chat: Chat, bubbles: Json[], source: Source): void {
+  const seen = new Map<string, number>();
+  let at = 0;
+  for (const b of bubbles) {
+    const id = str(b.bubbleId);
+    const base = `${String(b.type)}|${time(b.createdAt)}|${str(b.text) ?? ""}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    const content = base + "#" + n;
+    const twin = chat.byContent.get(content);
+    let entry = (id ? chat.byId.get(id) : undefined) ?? (twin && (!id || !twin.id) ? twin : undefined);
+    if (entry) entry.bubble = reconcile(entry.bubble, b);
+    else {
+      while (at < chat.entries.length && !timed(chat.entries[at]!.bubble)) at++;
+      entry = { id, bubble: b, holders: new Set() };
+      chat.entries.splice(at, 0, entry);
+      chat.byContent.set(content, entry);
     }
+    if (id) {
+      entry.id = id;
+      chat.byId.set(id, entry);
+    }
+    entry.holders.add(source);
+    at = chat.entries.indexOf(entry) + 1;
   }
-  return { owner: new Map([...best].map(([id, b]) => [id, b.path])), holders };
 }
 
-export async function readCursor(source: Source, c: Collector, onFile: () => void, copies?: CursorCopies, onActive?: (paths: string[]) => void): Promise<void> {
+export function flushCursorChats(chats: CursorChats, c: Collector): void {
+  for (const [id, chat] of chats) {
+    let last = chat.created;
+    const dated = chat.entries.map((e) => {
+      if (timed(e.bubble)) last = time(e.bubble.createdAt);
+      return { bubble: e.bubble, holders: e.holders, ts: last };
+    });
+    const holders = [...new Set(dated.filter((e) => c.inWindow(e.ts)).flatMap((e) => [...e.holders]))].sort((a, b) => (a.id < b.id ? -1 : 1));
+    const source = holders[0];
+    if (!source) continue;
+    for (const h of holders) c.present.add(h.id);
+    for (const { bubble: b, ts } of dated) {
+      const role = b.type === 1 ? "user" : "assistant";
+      const model = str(obj(b.modelInfo)?.modelName) ?? chat.model ?? "cursor";
+      c.message(source, { ts, session: id, role, byAgent: false, text: str(b.text) ?? "", model: role === "assistant" ? model : null });
+      const tc = obj(b.tokenCount);
+      if (role === "assistant" && tc) c.addUsage(source, { ts, model, input: num(tc.inputTokens), output: num(tc.outputTokens), cacheRead: 0, cacheWrite: 0 });
+    }
+  }
+}
+
+export async function readCursor(source: Source, c: Collector, onFile: () => void, shared?: CursorChats): Promise<void> {
+  const chats = shared ?? cursorChats();
   const db = await open(source.path);
   if (!db) return;
   try {
@@ -130,25 +153,16 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
       onFile();
       const data = decode(row.value);
       if (!data) continue;
-      const id = composerId(data, row.key);
-      if (copies && copies.owner.get(id) !== source.path) continue;
-      const created = time(data.createdAt);
-      const fallbackModel = str(obj(data.modelConfig)?.modelName) ?? "cursor";
-      let active = false;
-      for (const b of usableBubbles(data, id, bubble)) {
-        const ts = Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : created;
-        const role = b.type === 1 ? "user" : "assistant";
-        if (c.inWindow(ts)) active = true;
-        const model = str(obj(b.modelInfo)?.modelName) ?? fallbackModel;
-        c.message(source, { ts, session: id, role, byAgent: false, text: str(b.text) ?? "", model: role === "assistant" ? model : null });
-        const tc = obj(b.tokenCount);
-        if (role === "assistant" && tc) c.addUsage(source, { ts, model, input: num(tc.inputTokens), output: num(tc.outputTokens), cacheRead: 0, cacheWrite: 0 });
-      }
-      if (active) onActive?.(copies?.holders.get(id) ?? [source.path]);
+      const id = str(data.composerId) ?? row.key.slice("composerData:".length);
+      const chat = chats.get(id) ?? { created: NaN, model: undefined, entries: [], byId: new Map(), byContent: new Map() };
+      chats.set(id, chat);
+      if (!Number.isFinite(chat.created)) chat.created = time(data.createdAt);
+      chat.model ??= str(obj(data.modelConfig)?.modelName);
+      absorb(chat, usableBubbles(data, id, bubble), source);
     }
   } catch {
-    return;
   } finally {
     db.close();
   }
+  if (!shared) flushCursorChats(chats, c);
 }
