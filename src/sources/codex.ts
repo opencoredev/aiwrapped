@@ -27,12 +27,35 @@ interface Totals { input: number; cached: number; output: number }
 
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
-function totals(v: unknown, prev: Totals): Totals | null {
+function totals(v: unknown): { input: number; output: number; cached: number | null } | null {
   const t = obj(v);
   const input = count(t?.input_tokens);
   const output = count(t?.output_tokens);
   if (input === null || output === null) return null;
-  return { input, output, cached: count(t?.cached_input_tokens) ?? prev.cached };
+  return { input, output, cached: count(t?.cached_input_tokens) };
+}
+
+const MIRROR_MS = 60_000;
+
+function unmirrored(events: { ts: number; text: string }[], items: { ts: number; text: string }[]): { ts: number; text: string }[] {
+  const byText = new Map<string, number[]>();
+  events.forEach((ev, e) => byText.set(ev.text.trim(), [...(byText.get(ev.text.trim()) ?? []), e]));
+  const pairs: { e: number; i: number; dt: number }[] = [];
+  items.forEach((item, i) => {
+    for (const e of byText.get(item.text.trim()) ?? []) {
+      const dt = Math.abs(events[e]!.ts - item.ts);
+      if (dt <= MIRROR_MS || !Number.isFinite(dt)) pairs.push({ e, i, dt: Number.isFinite(dt) ? dt : MIRROR_MS });
+    }
+  });
+  pairs.sort((a, b) => a.dt - b.dt || a.i - b.i || a.e - b.e);
+  const usedE = new Set<number>();
+  const usedI = new Set<number>();
+  for (const p of pairs) {
+    if (usedE.has(p.e) || usedI.has(p.i)) continue;
+    usedE.add(p.e);
+    usedI.add(p.i);
+  }
+  return items.filter((_, i) => !usedI.has(i));
 }
 
 async function sessionId(file: string): Promise<string> {
@@ -109,9 +132,10 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
           if (!isInjected(text)) events.push({ ts, text });
         }
         if (p.type === "token_count") {
-          const now = totals(obj(p.info)?.total_token_usage, prev);
-          if (!now) return;
-          if (now.input < prev.input && now.output < prev.output) prev = { input: 0, cached: 0, output: 0 };
+          const raw = totals(obj(p.info)?.total_token_usage);
+          if (!raw) return;
+          if (raw.input < prev.input && raw.output < prev.output) prev = { input: 0, cached: 0, output: 0 };
+          const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
           if (now.input < prev.input || now.output < prev.output) return;
           const dIn = now.input - prev.input;
           const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
@@ -140,16 +164,6 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
         }
       }
     });
-    const mirrored = new Map<string, number>();
-    for (const e of events) mirrored.set(e.text.trim(), (mirrored.get(e.text.trim()) ?? 0) + 1);
-    const prompts = [
-      ...events,
-      ...items.filter((i) => {
-        const n = mirrored.get(i.text.trim()) ?? 0;
-        if (n > 0) mirrored.set(i.text.trim(), n - 1);
-        return n === 0;
-      }),
-    ];
-    for (const u of prompts) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
+    for (const u of [...events, ...unmirrored(events, items)]) c.message(source, { ts: u.ts, session, role: "user", byAgent: byAgent || isAgentSent(u.text), text: u.text, project: proj });
   });
 }

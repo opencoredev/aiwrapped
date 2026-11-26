@@ -15,6 +15,7 @@ import { mergeWrapped } from "./merge.js";
 import { viewer } from "./html.js";
 import { readCodex } from "./sources/codex.js";
 import { readClaudeCode } from "./sources/claude-code.js";
+import { readCursor } from "./sources/cursor.js";
 import type { Source } from "./types.js";
 
 const base = process.env.TMPDIR ?? join(process.cwd(), ".tmp");
@@ -237,6 +238,67 @@ describe("second review", () => {
     const c = new Collector(window);
     await collect(sources, found.bundles, c, () => {});
     expect(c.messages.filter((m) => m.role === "user")).toHaveLength(2);
+  });
+});
+
+describe("third review", () => {
+  const src = (id: string, tool: Source["tool"], path: string): Source => ({ id, tool, account: "x", path, files: 0, lastActive: null });
+  it("keeps the fullest usage of a claude reply split across two config roots", async () => {
+    const row = (output: number, uuid: string) => ({ type: "assistant", uuid, sessionId: "split", timestamp: "2026-10-01T12:00:00Z", message: { id: "m-split", model: "claude-opus-4-5", content: [{ type: "text", text: "hi" }], usage: { input_tokens: 0, output_tokens: output } } });
+    writeClaude(join(root, "cc-split-a"), "split", [row(1, "same-uuid")]);
+    writeClaude(join(root, "cc-split-b"), "split", [row(1, "same-uuid"), row(1000, "same-uuid")]);
+    const sources = [src("claude-code", "claude-code", join(root, "cc-split-a")), src("claude-code-2", "claude-code", join(root, "cc-split-b"))];
+    const c = new Collector(window);
+    await collect(sources, new Map(), c, () => {});
+    expect(c.usage.map((u) => u.output)).toEqual([1000]);
+    expect(c.messages.filter((m) => m.role === "assistant")).toHaveLength(1);
+  });
+  it("pairs codex prompt mirrors by time, not by text alone", async () => {
+    const d = join(root, "cx-mirror", "sessions", "2026", "10", "02");
+    mkdirSync(d, { recursive: true });
+    const item = (ts: string) => ({ timestamp: ts, type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "continue" }] } });
+    writeFileSync(join(d, "rollout-m.jsonl"), jsonl([
+      { timestamp: "2026-10-02T01:00:00Z", type: "session_meta", payload: { id: "mirror-1" } },
+      item("2026-10-02T01:00:01Z"),
+      { timestamp: "2026-10-03T07:00:00Z", type: "event_msg", payload: { type: "user_message", message: "continue" } },
+      item("2026-10-03T07:00:00Z"),
+    ]));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", join(root, "cx-mirror")), c, () => {});
+    expect(c.messages.filter((m) => m.role === "user").map((m) => new Date(m.ts).toISOString()).sort()).toEqual(["2026-10-02T01:00:01.000Z", "2026-10-03T07:00:00.000Z"]);
+  });
+  it("does not carry codex cache across a counter reset", async () => {
+    const d = join(root, "cx-reset", "sessions", "2026", "10", "04");
+    mkdirSync(d, { recursive: true });
+    const tc = (t: Record<string, number>, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: t } } });
+    writeFileSync(join(d, "rollout-r.jsonl"), jsonl([
+      { timestamp: "2026-10-04T10:00:00Z", type: "session_meta", payload: { id: "reset-1" } },
+      tc({ input_tokens: 1000, cached_input_tokens: 100, output_tokens: 100 }, "2026-10-04T10:00:01Z"),
+      tc({ input_tokens: 200, output_tokens: 10 }, "2026-10-04T10:00:02Z"),
+    ]));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", join(root, "cx-reset")), c, () => {});
+    expect(c.usage.reduce((a, u) => a + u.cacheRead, 0)).toBe(100);
+    expect(c.usage.reduce((a, u) => a + u.input + u.cacheRead, 0)).toBe(1200);
+  });
+  it("takes cursor token counts from the row that measured them", async () => {
+    const dir = join(root, "cursor-reconcile");
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, "state.vscdb"));
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    const put = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)");
+    put.run("composerData:r1", JSON.stringify({ composerId: "r1", createdAt: Date.parse("2026-10-05T16:00:00Z"), conversation: [{ bubbleId: "b1", type: 2, text: "a much longer inline answer than the row", tokenCount: { inputTokens: 0, outputTokens: 0 } }], fullConversationHeadersOnly: [{ bubbleId: "b1", type: 2 }] }));
+    put.run("bubbleId:r1:b1", JSON.stringify({ type: 2, text: "short", modelInfo: { modelName: "gpt-5" }, tokenCount: { inputTokens: 3000, outputTokens: 500 } }));
+    db.close();
+    const c = new Collector(window);
+    await readCursor(src("cursor", "cursor", join(dir, "state.vscdb")), c, () => {});
+    expect(c.usage.map((u) => [u.model, u.input + u.output])).toEqual([["gpt-5", 3500]]);
+    expect(c.messages[0]?.words).toBe(8);
+  });
+  it("hides scratch roots but keeps repos that only sit under a temp-named folder", () => {
+    expect(projectName("/home/fixture/work/temp/payment-platform-repo")).toBe("payment-platform-repo");
+    expect(projectName("/tmp/anything")).toBeNull();
+    expect(projectName("/home/fixture/scratch")).toBeNull();
   });
 });
 

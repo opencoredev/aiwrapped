@@ -35,6 +35,26 @@ const safe = (s: string): unknown => {
   }
 };
 
+const measured = (b: Json | undefined): Json | undefined => {
+  const t = obj(b?.tokenCount);
+  return t && num(t.inputTokens) + num(t.outputTokens) > 0 ? t : undefined;
+};
+
+function reconcile(inline: Json | undefined, row: Json): Json {
+  if (!inline) return row;
+  const a = str(inline.text) ?? "";
+  const b = str(row.text) ?? "";
+  return {
+    ...inline,
+    ...row,
+    text: b.length >= a.length ? b : a,
+    tokenCount: measured(row) ?? measured(inline) ?? row.tokenCount ?? inline.tokenCount,
+    modelInfo: str(obj(row.modelInfo)?.modelName) ? row.modelInfo : (inline.modelInfo ?? row.modelInfo),
+    createdAt: Number.isFinite(time(row.createdAt)) ? row.createdAt : inline.createdAt,
+    type: row.type === 1 || row.type === 2 ? row.type : inline.type,
+  };
+}
+
 export type CursorProbe = { ok: true; chats: number } | { ok: false; reason: string };
 
 export async function probeCursor(path: string): Promise<CursorProbe> {
@@ -70,13 +90,12 @@ export async function readCursor(source: Source, c: Collector, onFile: () => voi
         const o = obj(b);
         if (o) bubbles.set(str(o.bubbleId) ?? "inline:" + i, o);
       });
-      const richness = (b: Json) => (str(b.text) ?? "").length + (obj(b.tokenCount) ? 1e9 : 0);
       for (const h of arr(data.fullConversationHeadersOnly)) {
         const bid = str(obj(h)?.bubbleId);
         if (!bid) continue;
         const b = decode(obj(bubble.get("bubbleId:" + id + ":" + bid))?.value);
         const inline = bubbles.get(bid);
-        if (b && (!inline || richness(b) > richness(inline))) bubbles.set(bid, b);
+        if (b) bubbles.set(bid, reconcile(inline, b));
       }
       for (const b of bubbles.values()) {
         const ts = Number.isFinite(time(b.createdAt)) ? time(b.createdAt) : created;

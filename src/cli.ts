@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { buildCards, totalCard } from "./cards/cards.js";
+import { buildCards, roastSquare, totalCard } from "./cards/cards.js";
 import { mergeWrapped } from "./merge.js";
 import { shareText } from "./share.js";
 import { Clock, localTimeZone } from "./clock.js";
@@ -15,7 +16,7 @@ import { promptText } from "./prompt.js";
 import { toPng } from "./render.js";
 import { SAMPLE_SOURCES, sampleCollector } from "./sample.js";
 import { computeStats, finish, type Wrapped } from "./stats.js";
-import { TOOL_LABEL } from "./types.js";
+import { TOOL_LABEL, type ToolKind } from "./types.js";
 
 const HELP = `aiwrapped: your year with ai, made on your machine.
 
@@ -49,7 +50,12 @@ const orange = (s: string) => (tty ? "\x1b[38;2;255;77;23m" + s + "\x1b[0m" : s)
 const dim = (s: string) => (tty ? "\x1b[2m" + s + "\x1b[0m" : s);
 const log = (s = "") => process.stderr.write(s + "\n");
 
-const maskAccount = (a: string): string => a.replace(/^([^@\s]{1,2})[^@\s]*@/, "$1***@");
+const maskAccount = (a: string): string =>
+  a.replace(/[^@\s/\\]+@[^@\s/\\]+/g, (email) => {
+    const [local = "", domain = ""] = email.split("@");
+    const dot = domain.lastIndexOf(".");
+    return (local.length >= 4 ? local[0] : "") + "***@" + (dot > 0 ? domain[0] + "***" + domain.slice(dot) : "***");
+  });
 
 function openPath(p: string): void {
   const [cmd, args] = process.platform === "darwin" ? ["open", [p]] : process.platform === "win32" ? ["explorer.exe", [p]] : ["xdg-open", [p]];
@@ -59,28 +65,38 @@ function openPath(p: string): void {
 }
 
 const MANIFEST = ".aiwrapped-files.json";
+const FORMAT = "aiwrapped/1";
+const FIXED_FILES = ["share.txt", "wrapped.json", "index.html"];
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-const nums = (v: unknown, keys: string[]) => isObj(v) && keys.every((k) => typeof v[k] === "number");
-const numArr = (v: unknown) => Array.isArray(v) && v.every((n) => typeof n === "number");
+const isNum = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+const nums = (v: unknown, keys: string[]) => isObj(v) && keys.every((k) => isNum(v[k]));
+const numArr = (v: unknown, length?: number) => Array.isArray(v) && (length === undefined || v.length === length) && v.every(isNum);
+const strs = (v: unknown, keys: string[]) => isObj(v) && keys.every((k) => typeof v[k] === "string");
+const isTool = (t: unknown): t is ToolKind => typeof t === "string" && Object.hasOwn(TOOL_LABEL, t);
 
 function isWrapped(v: unknown): v is Wrapped {
   if (!isObj(v)) return false;
+  const daysInYear = v.daysInYear;
   return (
-    typeof v.year === "number" &&
+    v.format === FORMAT &&
+    Number.isInteger(v.year) &&
     typeof v.timeZone === "string" &&
     (v.name === null || typeof v.name === "string") &&
-    Array.isArray(v.sources) && v.sources.every((x) => isObj(x) && typeof x.label === "string" && typeof x.tool === "string" && typeof x.share === "number") &&
-    numArr(v.days) && numArr(v.hours) && numArr(v.weekdays) && numArr(v.months) && numArr(v.activeIndexes) &&
-    Array.isArray(v.sessionKeys) && v.sessionKeys.every((k) => typeof k === "string") &&
+    (daysInYear === 365 || daysInYear === 366) &&
+    Array.isArray(v.sources) && v.sources.every((x) => strs(x, ["id", "label"]) && isTool((x as Record<string, unknown>).tool) && nums(x, ["prompts", "replies", "share"])) &&
+    numArr(v.days, daysInYear) && numArr(v.hours, 24) && numArr(v.weekdays, 7) && numArr(v.months, 12) &&
+    numArr(v.activeIndexes) && (v.activeIndexes as number[]).every((i) => Number.isInteger(i) && i < daysInYear) &&
+    Array.isArray(v.sessionKeys) && v.sessionKeys.length === v.sessions && v.sessionKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k)) &&
+    nums(v, ["toolCount", "accountCount"]) &&
     nums(v, ["prompts", "agentPrompts", "replies", "sessions", "activeDays", "daysInYear", "peakHour", "lateNight", "weekend", "lateNightPct", "weekendPct", "wordsTyped", "wordsRead", "avgPromptWords", "cost", "costExact", "firstIndex", "lastIndex"]) &&
     nums(v.tokens, ["input", "output", "cacheRead", "cacheWrite", "total"]) &&
     nums(v.code, ["added", "removed", "toolCalls", "shell"]) &&
     nums(v.vibes, ["please", "thanks", "swears", "broken", "caps", "absolutelyRight", "apologies"]) &&
     nums(v.longestStreak, ["days", "from", "to"]) && nums(v.busiestDay, ["index", "count"]) && nums(v.longestSession, ["prompts", "replies"]) &&
-    Array.isArray(v.models) && v.models.every((m) => isObj(m) && typeof m.label === "string" && typeof m.replies === "number") &&
-    Array.isArray(v.projects) && v.projects.every((p) => isObj(p) && typeof p.name === "string" && typeof p.prompts === "number") &&
-    isObj(v.persona) && typeof v.persona.title === "string" && typeof v.persona.line === "string" && Array.isArray(v.persona.traits) &&
+    Array.isArray(v.models) && v.models.every((m) => strs(m, ["model", "label"]) && nums(m, ["replies", "tokens", "cost"])) &&
+    Array.isArray(v.projects) && v.projects.every((p) => strs(p, ["name"]) && nums(p, ["prompts"])) &&
+    strs(v.persona, ["key", "title", "line"]) && Array.isArray((v.persona as Record<string, unknown>).traits) && ((v.persona as Record<string, unknown>).traits as unknown[]).every((t) => typeof t === "string") &&
     Array.isArray(v.roasts) && v.roasts.every((r) => isObj(r) && typeof r.stat === "string" && typeof r.line === "string")
   );
 }
@@ -93,9 +109,31 @@ function asWrapped(v: unknown, file: string): Wrapped {
 async function previousFiles(out: string): Promise<string[]> {
   try {
     const v: unknown = JSON.parse(await readFile(join(out, MANIFEST), "utf8"));
-    return Array.isArray(v) ? v.filter((f): f is string => typeof f === "string" && /^[\w.-]+\.png$/.test(f)) : [];
+    return Array.isArray(v) ? v.filter((f): f is string => typeof f === "string" && (/^\d\d-[\w-]+\.png$/.test(f) || FIXED_FILES.includes(f))) : [];
   } catch {
     return [];
+  }
+}
+
+async function claimOutput(out: string, files: string[]): Promise<string[]> {
+  const owned = await previousFiles(out);
+  const foreign: string[] = [];
+  for (const f of [...files, MANIFEST]) {
+    const s = await lstat(join(out, f)).catch(() => null);
+    if (!s) continue;
+    if (s.isSymbolicLink() || !s.isFile() || (f !== MANIFEST && !owned.includes(f))) foreign.push(f);
+  }
+  if (foreign.length > 0) throw new Error(out + " already has files aiwrapped didn't make (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + "). pick an empty folder with --out.");
+  return owned;
+}
+
+async function writeAtomic(path: string, data: string | Uint8Array): Promise<void> {
+  const tmp = join(dirname(path), ".aiwrapped-" + randomUUID() + ".tmp");
+  try {
+    await writeFile(tmp, data, { flag: "wx" });
+    await rename(tmp, path);
+  } finally {
+    await rm(tmp, { force: true });
   }
 }
 
@@ -110,19 +148,25 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
     const file = String(i + 1).padStart(2, "0") + "-" + c.slug + ".png";
     return { file, title: c.title, png: toPng(c.svg) };
   });
-  const square = totalCard(w);
-  const squareSlide = { file: "00-" + square.slug + ".png", title: square.title, png: toPng(square.svg) };
-  const fresh = [squareSlide, ...slides].map((x) => x.file);
-  for (const old of await previousFiles(out)) if (!fresh.includes(old)) await rm(join(out, old), { force: true });
-  for (const s of [squareSlide, ...slides]) await writeFile(join(out, s.file), s.png);
-  await writeFile(join(out, MANIFEST), JSON.stringify(fresh));
+  const squares = [totalCard(w), o.roast ? roastSquare(w) : null]
+    .filter((s) => s !== null)
+    .map((s) => ({ file: "00-" + s.slug + ".png", title: s.title, png: toPng(s.svg) }));
+  const fresh = [...squares, ...slides].map((x) => x.file);
+  const owned = await claimOutput(out, [...fresh, ...FIXED_FILES]);
+  for (const s of [...squares, ...slides]) await writeAtomic(join(out, s.file), s.png);
   const post = shareText(w);
-  await writeFile(join(out, "share.txt"), post);
-  await writeFile(join(out, "wrapped.json"), JSON.stringify({ ...w, renderedAt: o.now, options: { roast: o.roast, hideProjects: o.hideProjects } }, null, 2));
+  await writeAtomic(join(out, "share.txt"), post);
+  await writeAtomic(join(out, "wrapped.json"), JSON.stringify({ format: FORMAT, ...w, renderedAt: o.now, options: { roast: o.roast, hideProjects: o.hideProjects } }, null, 2));
   const html = join(out, "index.html");
-  await writeFile(html, viewer(w, [...slides, squareSlide]));
+  await writeAtomic(html, viewer(w, [...slides, ...squares]));
+  await writeAtomic(join(out, MANIFEST), JSON.stringify([...fresh, ...FIXED_FILES]));
+  for (const old of owned) {
+    if (fresh.includes(old) || FIXED_FILES.includes(old)) continue;
+    const s = await lstat(join(out, old)).catch(() => null);
+    if (s?.isFile()) await rm(join(out, old), { force: true });
+  }
   log();
-  log(orange("done.") + " " + slides.length + " cards + 1 square in " + out);
+  log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);
   log();
   log(dim("ready to post (also in share.txt):"));
   log(post.trimEnd());
@@ -220,7 +264,7 @@ async function main(): Promise<void> {
 
   const c = new Collector({ start: clock.startOfYear(year), end: clock.startOfYear(year + 1) });
   await collect(sources, found.bundles, c, (s, done) => {
-    if (tty) process.stderr.write("\r" + orange("reading") + " " + TOOL_LABEL[s.tool] + " " + dim(s.account) + "  " + comma(done) + "/" + comma(s.files) + "   ");
+    if (tty) process.stderr.write("\r" + orange("reading") + " " + TOOL_LABEL[s.tool] + " " + dim(maskAccount(s.account)) + "  " + comma(done) + "/" + comma(s.files) + "   ");
     if (done === s.files) process.stderr.write(tty ? "\n" : orange("read") + " " + TOOL_LABEL[s.tool] + " " + comma(s.files) + "\n");
   });
   const w = computeStats(c, sources, { year, timeZone, name, roast: opts.roast, now });

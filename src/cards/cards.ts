@@ -164,7 +164,7 @@ function punched(w: Wrapped, today: number): Frame {
   return {
     sheet: "paper",
     body: [
-      title("your year, punched.", "paper"),
+      title(logWindow(w).partial ? "your logged days." : "your year, punched.", "paper"),
       windowNote(w) ? text(windowNote(w), { y: 354, size: 26, font: "monoBold", fill: S, tracking: 0.04 }) : "",
       text(value, { y: 610, size: fit(value, "display", CW * 0.45, 260), font: "display", fill: I }),
       text("DAYS WITH AI", { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 520, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
@@ -173,12 +173,15 @@ function punched(w: Wrapped, today: number): Frame {
       hline(670, I, 0.85),
       monthGrid(w, M, 750, CW, 80, 50, true, today),
       hline(1680, I, 0.85),
-      rect(M, 1712, 14, 34, I, 'rx="2"'),
-      text("ACTIVE", { x: M + 28, y: 1740, size: 24, font: "mono", fill: I }),
-      rect(M + 160, 1712, 14, 34, S, 'rx="2"'),
-      text("TOP 25%", { x: M + 188, y: 1740, size: 24, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 300) + '" y1="1742" x2="' + (M + 316) + '" y2="1714" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 330, y: 1740, size: 24, font: "mono", fill: I }) : "",
-      text(w.busiestDay.count > 0 ? comma(w.busiestDay.count) + " PROMPTS, BIGGEST DAY" : "", { x: W - M, y: 1740, size: 24, font: "mono", fill: I, anchor: "end" }),
+      rect(M, 1700, 12, 28, I, 'rx="2"'),
+      text("ACTIVE", { x: M + 26, y: 1724, size: 24, font: "mono", fill: I }),
+      rect(M + 150, 1700, 12, 28, S, 'rx="2"'),
+      text("BUSIEST 25% OF ACTIVE DAYS", { x: M + 176, y: 1724, size: 24, font: "mono", fill: I }),
+      text("7", { x: M + 6, y: 1764, size: 22, font: "mono", fill: I, anchor: "middle", opacity: 0.42 }),
+      text("NO ACTIVITY", { x: M + 26, y: 1764, size: 24, font: "mono", fill: I }),
+      text("7", { x: M + 256, y: 1764, size: 22, font: "mono", fill: I, anchor: "middle", opacity: 0.18 }),
+      text("NOT YET", { x: M + 276, y: 1764, size: 24, font: "mono", fill: I }),
+      logWindow(w).partial ? '<line x1="' + (M + 420) + '" y1="1766" x2="' + (M + 434) + '" y2="1742" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 448, y: 1764, size: 24, font: "mono", fill: I }) : "",
     ].join(""),
   };
 }
@@ -479,7 +482,7 @@ export function totalCard(w: Wrapped): Card {
     [w.tokens.total > 0 ? "TOKENS" : "REPLIES", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.replies)],
   ];
   const colW = CW / 3;
-  const row = stats.map(([label, value], i) => text(label, { x: M + i * colW, y: 640, size: 28, font: "monoBold", fill: P, opacity: 0.8, tracking: 0.06 }) + text(value, { x: M + i * colW, y: 738, size: fit(value, "display", colW - 30, 110), font: "display", fill: P }));
+  const row = stats.map(([label, value], i) => text(label, { x: M + i * colW, y: 652, size: 28, font: "monoBold", fill: P, opacity: 0.8, tracking: 0.06 }) + text(value, { x: M + i * colW, y: 744, size: fit(value, "display", colW - 30, 104), font: "display", fill: P }));
   const byTool = new Map<string, number>();
   for (const s of w.sources) {
     const name = upper(s.label.replace(/ #\d+$/, ""));
@@ -489,14 +492,14 @@ export function totalCard(w: Wrapped): Card {
   let x = M;
   const strip = toolRows.map(([, share], i) => {
     const bw = Math.max(8, CW * share);
-    const seg = rect(x, 790, Math.min(bw, W - M - x) - (i < toolRows.length - 1 ? 4 : 0), 40, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"');
+    const seg = rect(x, 800, Math.min(bw, W - M - x) - (i < toolRows.length - 1 ? 4 : 0), 40, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"');
     x += bw;
     return seg;
   });
   const shown = toolRows.slice(0, 4);
   const list = shown.map(([name, share], i) => {
     const cx = M + (i % 2) * (CW / 2 + 12);
-    const cy = 874 + Math.floor(i / 2) * 42;
+    const cy = 884 + Math.floor(i / 2) * 40;
     return rect(cx, cy - 22, 22, 22, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"') + text(name + " " + Math.round(share * 100) + "%", { x: cx + 36, y: cy, size: Math.min(30, fit(name + " 100%", "monoBold", CW / 2 - 60, 30)), font: "monoBold", fill: P });
   });
   const body = [
@@ -505,11 +508,12 @@ export function totalCard(w: Wrapped): Card {
     text("ONE TOTAL", { x: W - M, y: 112, size: 28, font: "mono", fill: P, anchor: "end", tracking: 0.08 }),
     hline(140, P, 0.85),
     text(period, { y: 222, size: Math.min(80, fit(period, "serif", CW, 80)), font: "serif", fill: P }),
-    text(heroLabel, { y: 316, size: 46, font: "bold", fill: P, tracking: 0.02 }),
-    text(hero, { y: 540, size: fit(hero, "display", CW, 220, -0.01), font: "display", fill: S, tracking: -0.01 }),
-    hline(594, P, 0.4),
+    text(heroLabel, { y: 296, size: 46, font: "bold", fill: P, tracking: 0.02 }),
+    text(hero, { y: 500, size: fit(hero, "display", CW, 205, -0.01), font: "display", fill: S, tracking: -0.01 }),
+    text(w.cost > 0 ? "ESTIMATE FROM LOCAL LOGS. NOT A BILL." : "FROM LOCAL LOGS ON THIS MACHINE.", { y: 580, size: 32, font: "monoBold", fill: P, opacity: 0.85, tracking: 0.02 }),
+    hline(610, P, 0.4),
     row.join(""),
-    text("SHARE OF MESSAGES · " + w.accountCount + (w.accountCount === 1 ? " ACCOUNT" : " ACCOUNTS"), { y: 774, size: 24, font: "mono", fill: P, opacity: 0.75, tracking: 0.04 }),
+    text("SHARE OF MESSAGES · " + w.accountCount + (w.accountCount === 1 ? " ACCOUNT" : " ACCOUNTS"), { y: 786, size: 24, font: "mono", fill: P, opacity: 0.75, tracking: 0.04 }),
     strip.join(""),
     list.join(""),
     hline(side - 128, P, 0.85),
@@ -517,6 +521,28 @@ export function totalCard(w: Wrapped): Card {
     text("made locally. 0 bytes uploaded.", { x: W - M, y: side - 78, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
   ].join("");
   return { slug: "total-square", title: "the total, for x", svg: doc(I, body, side) };
+}
+
+export function roastSquare(w: Wrapped): Card | null {
+  const lead = w.roasts[0];
+  if (!lead) return null;
+  const side = W;
+  const leadLines = wrap(lead.line, "bold", 64, CW).slice(0, 3);
+  const note = windowNote(w) || String(w.year) + " · LOCAL LOGS ONLY";
+  const body = [
+    rect(36, 36, W - 72, side - 72, "none", 'stroke="' + P + '" stroke-opacity="0.85" stroke-width="3"'),
+    text("INCIDENT REPORT " + serial(w), { y: 112, size: 28, font: "monoBold", fill: S, tracking: 0.08 }),
+    text("FINDING 01", { x: W - M, y: 112, size: 28, font: "mono", fill: P, anchor: "end", tracking: 0.08 }),
+    hline(140, P, 0.85),
+    title("we need to talk.", "ink", 262, 110),
+    text(lead.stat, { y: 600, size: fit(lead.stat, "display", CW, 320, -0.01), font: "display", fill: S, tracking: -0.01 }),
+    lines(leadLines, { y: 720, size: 64, font: "bold", fill: P, lineHeight: 70 }),
+    text(note, { y: side - 162, size: 26, font: "monoBold", fill: P, opacity: 0.8, tracking: 0.04 }),
+    hline(side - 128, P, 0.85),
+    text("$ npx aiwrapped --roast", { y: side - 78, size: 28, font: "monoBold", fill: P }),
+    text("0 bytes uploaded.", { x: W - M, y: side - 78, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
+  ].join("");
+  return { slug: "roast-square", title: "the roast, for x", svg: doc(I, body, side) };
 }
 
 export interface CardOptions { roast: boolean; hideProjects: boolean; today: number }

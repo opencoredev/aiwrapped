@@ -21,13 +21,15 @@ function userText(content: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
-interface Reply { ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: Set<string>; counts: TextCounts }
+interface Reply { source: Source; ts: number; session: string; byAgent: boolean; model: string; project: string | null; usage: Json | null; text: Set<string>; counts: TextCounts }
 
 const usageTotal = (u: Json) => num(u.input_tokens) + num(u.output_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
 
-export async function readClaudeCode(source: Source, c: Collector, onFile: () => void): Promise<void> {
+export type ClaudeReplies = Map<string, Reply>;
+
+export async function readClaudeCode(source: Source, c: Collector, onFile: () => void, shared?: ClaudeReplies): Promise<void> {
   const files = await claudeCodeFiles(source.path);
-  const replies = new Map<string, Reply>();
+  const replies: ClaudeReplies = shared ?? new Map();
   await pool(files, 6, async (file) => {
     const s = await stat(file).catch(() => null);
     onFile();
@@ -40,12 +42,12 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       const ts = time(o.timestamp);
       if (!c.inWindow(ts)) return;
       const uuid = str(o.uuid);
-      if (uuid && !c.once("cc:" + uuid)) return;
       const session = str(o.sessionId) ?? file;
       const project = projectName(str(o.cwd));
       const sidechain = o.isSidechain === true;
       if (o.type === "user") {
         if (o.isMeta === true || o.isCompactSummary === true) return;
+        if (uuid && !c.once("cc:" + uuid)) return;
         const text = userText(msg.content);
         if (text === null) return;
         c.message(source, { ts, session, role: "user", byAgent: sidechain || isAgentSent(text), text, project });
@@ -55,8 +57,9 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
       const model = str(msg.model);
       if (!model || model === "<synthetic>") return;
       const id = str(msg.id) ?? uuid ?? file + ts;
-      const reply = replies.get(id) ?? { ts, session, byAgent: sidechain, model, project, usage: null, text: new Set<string>(), counts: analyze("", "assistant") };
+      const reply = replies.get(id) ?? { source, ts, session, byAgent: sidechain, model, project, usage: null, text: new Set<string>(), counts: analyze("", "assistant") };
       if (ts < reply.ts) reply.ts = ts;
+      if (source.id < reply.source.id) reply.source = source;
       const usage = obj(msg.usage);
       if (usage && (!reply.usage || usageTotal(usage) >= usageTotal(reply.usage))) reply.usage = usage;
       for (const b of arr(msg.content)) {
@@ -76,22 +79,26 @@ export async function readClaudeCode(source: Source, c: Collector, onFile: () =>
         if (toolId && !c.once("cct:" + toolId)) continue;
         const name = str(block.name) ?? "";
         const input = obj(block.input) ?? {};
-        c.tool(source, ts, name === "Bash");
-        if (name === "Write") c.edit(source, ts, lineCount(input.content), 0);
-        if (name === "Edit") c.edit(source, ts, lineCount(input.new_string), lineCount(input.old_string));
+        c.tool(reply.source, ts, name === "Bash");
+        if (name === "Write") c.edit(reply.source, ts, lineCount(input.content), 0);
+        if (name === "Edit") c.edit(reply.source, ts, lineCount(input.new_string), lineCount(input.old_string));
         if (name === "MultiEdit") {
           for (const e of arr(input.edits)) {
             const edit = obj(e) ?? {};
-            c.edit(source, ts, lineCount(edit.new_string), lineCount(edit.old_string));
+            c.edit(reply.source, ts, lineCount(edit.new_string), lineCount(edit.old_string));
           }
         }
       }
       replies.set(id, reply);
     });
   });
+  if (!shared) flushClaudeReplies(replies, c);
+}
+
+export function flushClaudeReplies(replies: ClaudeReplies, c: Collector): void {
   for (const [id, r] of [...replies.entries()].sort((a, b) => a[1].ts - b[1].ts || a[0].localeCompare(b[0]))) {
     if (!c.once("ccm:" + id)) continue;
-    c.message(source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: "", counts: r.counts, model: r.model, project: r.project });
-    if (r.usage) c.addUsage(source, { ts: r.ts, model: r.model, input: num(r.usage.input_tokens), output: num(r.usage.output_tokens), cacheRead: num(r.usage.cache_read_input_tokens), cacheWrite: num(r.usage.cache_creation_input_tokens) });
+    c.message(r.source, { ts: r.ts, session: r.session, role: "assistant", byAgent: r.byAgent, text: "", counts: r.counts, model: r.model, project: r.project });
+    if (r.usage) c.addUsage(r.source, { ts: r.ts, model: r.model, input: num(r.usage.input_tokens), output: num(r.usage.output_tokens), cacheRead: num(r.usage.cache_read_input_tokens), cacheWrite: num(r.usage.cache_creation_input_tokens) });
   }
 }

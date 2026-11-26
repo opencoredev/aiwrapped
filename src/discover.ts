@@ -3,7 +3,7 @@ import { homedir, platform } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Collector } from "./collector.js";
 import { exists, newestMtime, obj, str } from "./fsutil.js";
-import { claudeCodeFiles, readClaudeCode } from "./sources/claude-code.js";
+import { claudeCodeFiles, flushClaudeReplies, readClaudeCode, type ClaudeReplies } from "./sources/claude-code.js";
 import { codexFiles, pickCodexCopies, readCodex, recentCodexFiles } from "./sources/codex.js";
 import { probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
@@ -121,13 +121,14 @@ export async function discover(o: Overrides): Promise<Discovered> {
 export async function collect(sources: Source[], bundles: Map<string, ExportBundle>, c: Collector, onProgress: (source: Source, done: number) => void): Promise<void> {
   const codexRecent = (await Promise.all(sources.filter((s) => s.tool === "codex").map((s) => recentCodexFiles(s.path, c.window.start)))).flat();
   const codexKeep = await pickCodexCopies(codexRecent);
+  const claudeReplies: ClaudeReplies = new Map();
   for (const s of sources) {
     let done = 0;
     const tick = () => {
       done++;
       if (done % 100 === 0 || done === s.files) onProgress(s, done);
     };
-    if (s.tool === "claude-code") await readClaudeCode(s, c, tick);
+    if (s.tool === "claude-code") await readClaudeCode(s, c, tick, claudeReplies);
     else if (s.tool === "codex") await readCodex(s, c, tick, codexKeep);
     else if (s.tool === "cursor") await readCursor(s, c, tick);
     else {
@@ -136,4 +137,5 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     }
     onProgress(s, s.files);
   }
+  flushClaudeReplies(claudeReplies, c);
 }

@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import type { TextCounts } from "./types.js";
 
 const count = (text: string, re: RegExp): number => text.match(re)?.length ?? 0;
@@ -48,11 +49,19 @@ export function countPatchLines(patch: string): { added: number; removed: number
 export const lineCount = (s: unknown): number => (typeof s === "string" && s.length > 0 ? s.split("\n").length - (s.endsWith("\n") ? 1 : 0) : 0);
 
 const SCRATCH = new Set(["scratch", "tmp", "temp", ".tmp", ".trash"]);
+const TEMP_ROOTS = [/^\/(private\/)?tmp\//, /^\/var\/tmp\//, /^\/(private\/)?var\/folders\//, /^[a-z]:\/users\/[^/]+\/appdata\/local\/temp\//, /^[a-z]:\/windows\/temp\//];
+
+const tempDirs = (): string[] =>
+  [process.env.TMPDIR, process.env.TEMP, process.env.TMP, tmpdir()]
+    .filter((d): d is string => typeof d === "string" && d.length > 1)
+    .map((d) => d.replace(/\\/g, "/").toLowerCase().replace(/\/*$/, "/"));
 
 export function projectName(cwd: string | undefined): string | null {
   if (!cwd) return null;
+  const path = cwd.replace(/\\/g, "/").toLowerCase() + "/";
+  if (TEMP_ROOTS.some((r) => r.test(path)) || tempDirs().some((d) => path.startsWith(d))) return null;
   const parts = cwd.split(/[\\/]+/).filter(Boolean);
-  if (parts.some((p) => SCRATCH.has(p.toLowerCase()))) return null;
   const last = parts[parts.length - 1];
+  if (last && SCRATCH.has(last.toLowerCase())) return null;
   return last && !/^[A-Za-z]:$/.test(last) ? last : null;
 }
