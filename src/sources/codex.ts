@@ -235,9 +235,13 @@ function startedAt(file: string): number {
   return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) : NaN;
 }
 
+const rank = (r: Rollout): number[] => [r.prompts, r.tokens, r.messages.length - r.prompts, r.tools.length, r.edits.reduce((n, e) => n + e.added + e.removed, 0), r.records];
+
 function better(a: Rollout, b: Rollout): boolean {
-  const d = a.prompts - b.prompts || a.tokens - b.tokens || a.records - b.records;
-  return d === 0 ? a.file < b.file : d > 0;
+  const x = rank(a);
+  const y = rank(b);
+  const i = x.findIndex((v, k) => v !== y[k]);
+  return i < 0 ? a.file < b.file : x[i]! > y[i]!;
 }
 
 export async function readCodex(source: Source, c: Collector, onFile: () => void, shared?: CodexCopies): Promise<void> {

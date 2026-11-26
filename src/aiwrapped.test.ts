@@ -635,6 +635,16 @@ describe("copies of one session", () => {
       expect([w.prompts, w.code.toolCalls, w.code.added]).toEqual([1, 1, 1]);
     }
   });
+  it("prefers the codex copy with a counted reply over one with extra agent events", async () => {
+    const at = "2026-06-07T12:00:00Z";
+    const prefix = [{ timestamp: at, type: "session_meta", payload: { id: "same-10" } }, { timestamp: at, type: "event_msg", payload: { type: "user_message", message: "explain" } }];
+    const events = codexHome("cx-events", "e@x.dev", [...prefix, ...[1, 2, 3].map(() => ({ timestamp: at, type: "event_msg", payload: { type: "agent_reasoning", text: "hmm" } }))]);
+    const replied = codexHome("cx-replied", "e@x.dev", [...prefix, { timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "here" }] } }]);
+    for (const dirs of [[events.dir, replied.dir], [replied.dir, events.dir]]) {
+      const w = await collectCodex(dirs);
+      expect([w.prompts, w.replies]).toEqual([1, 1]);
+    }
+  });
   it.skipIf(process.platform !== "linux")("reads identical codex copies about once", async () => {
     const at = "2026-06-06T12:00:00Z";
     const output = { timestamp: at, type: "response_item", payload: { type: "function_call_output", output: "x".repeat(1000) } };
