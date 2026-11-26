@@ -196,7 +196,7 @@ function prompts(w: Wrapped): Frame {
   const count = Math.min(38, Math.max(1, Math.round(w.wordsTyped / unit)));
   let x = M;
   for (let i = 0; i < count; i++) {
-    const bw = Math.min(36, Math.floor((CW - 6 * (count - 1)) / count)) - Math.floor(r() * 6);
+    const bw = Math.min(34, Math.floor((CW - 6 * (count - 1)) / count) - 2) + Math.floor(r() * 5) - 2;
     if (x + bw > W - M) break;
     const bh = 220 + Math.floor(r() * 140);
     books.push(rect(x, 1700 - bh, bw, bh, i % 5 === 3 ? S : P, 'rx="2"'));
