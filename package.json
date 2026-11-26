@@ -1,0 +1,46 @@
+{
+  "name": "aiwrapped",
+  "version": "0.1.0",
+  "description": "Your year with AI, wrapped. Story cards from your Claude Code, Codex, Cursor, ChatGPT and Claude history, made on your machine.",
+  "type": "module",
+  "bin": {
+    "aiwrapped": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "PROMPT.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --maxWorkers=4 --testTimeout=60000",
+    "start": "node dist/cli.js"
+  },
+  "keywords": [
+    "wrapped",
+    "claude-code",
+    "codex",
+    "cursor",
+    "chatgpt",
+    "year-in-review"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opencoredev/aiwrapped.git"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "fflate": "^0.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@10.18.3"
+}

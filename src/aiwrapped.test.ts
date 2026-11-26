@@ -1,0 +1,186 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { strToU8, zipSync } from "fflate";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildCards } from "./cards/cards.js";
+import { Clock } from "./clock.js";
+import { Collector } from "./collector.js";
+import { collect, discover } from "./discover.js";
+import { toPng } from "./render.js";
+import { cleanProject, computeStats } from "./stats.js";
+import { analyze, countPatchLines } from "./text.js";
+
+const base = process.env.TMPDIR ?? join(process.cwd(), ".tmp");
+mkdirSync(base, { recursive: true });
+const root = mkdtempSync(join(base, "aiwrapped-test-"));
+const home = join(root, "home");
+const realHome = process.env.HOME;
+const TZ = "America/New_York";
+const clock = new Clock(TZ);
+const window = { start: clock.startOfYear(2026), end: clock.startOfYear(2027) };
+const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+
+function writeClaude(dir: string, session: string, rows: unknown[]) {
+  const p = join(dir, "projects", "-home-me-code-app");
+  mkdirSync(p, { recursive: true });
+  writeFileSync(join(p, session + ".jsonl"), jsonl(rows));
+}
+
+beforeAll(() => {
+  mkdirSync(home, { recursive: true });
+  process.env.HOME = home;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CODEX_HOME;
+  const cwd = "/home/me/code/app";
+  writeClaude(join(home, ".claude"), "s1", [
+    { type: "user", uuid: "u1", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:00Z", message: { role: "user", content: "please fix the login bug, it's still not working wtf" } },
+    { type: "user", uuid: "u2", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:05Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } },
+    { type: "user", uuid: "u3", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:06Z", isMeta: true, message: { role: "user", content: "meta" } },
+    { type: "user", uuid: "u4", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:07Z", message: { role: "user", content: "<command-name>/clear</command-name>" } },
+    { type: "assistant", uuid: "a1", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:10Z", message: { id: "m1", model: "claude-opus-4-5", role: "assistant", content: [{ type: "thinking", thinking: "x" }], usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 10 } } },
+    { type: "assistant", uuid: "a2", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:11Z", message: { id: "m1", model: "claude-opus-4-5", role: "assistant", content: [{ type: "text", text: "You're absolutely right." }], usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 10 } } },
+    { type: "assistant", uuid: "a3", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:12Z", message: { id: "m2", model: "claude-opus-4-5", role: "assistant", content: [{ type: "tool_use", name: "Write", input: { file_path: "a.ts", content: "a\nb\nc" } }, { type: "tool_use", name: "Edit", input: { old_string: "x", new_string: "y\nz" } }, { type: "tool_use", name: "Bash", input: { command: "ls" } }], usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "user", uuid: "u5", sessionId: "s1", cwd, isSidechain: true, timestamp: "2026-03-02T04:00:00Z", message: { role: "user", content: "subagent task" } },
+    { type: "user", uuid: "u6", sessionId: "s1", cwd, timestamp: "2025-12-31T12:00:00Z", message: { role: "user", content: "last year" } },
+  ]);
+  writeClaude(join(home, ".claude"), "s1-copy", [{ type: "user", uuid: "u1", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:00Z", message: { role: "user", content: "please fix the login bug, it's still not working wtf" } }]);
+  writeClaude(join(home, ".claude-work"), "w1", [
+    { type: "user", uuid: "w-u1", sessionId: "w1", cwd: "/x/work-api", timestamp: "2026-03-02T14:00:00Z", message: { role: "user", content: "thanks" } },
+    { type: "user", uuid: "w-u2", sessionId: "w1", cwd: "/x/work-api", timestamp: "2026-03-03T14:00:00Z", message: { role: "user", content: [{ type: "text", text: "[T3 Code: the agent in thread X sent this message, not the user.] do it" }] } },
+  ]);
+  writeFileSync(join(home, ".claude-work", ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@work.dev" } }));
+
+  const cx = join(home, ".codex", "sessions", "2026", "04", "01");
+  mkdirSync(cx, { recursive: true });
+  const codexRows = (id: string, source: string) => [
+    { timestamp: "2026-04-01T13:00:00Z", type: "session_meta", payload: { id, cwd: "/home/me/code/cli", thread_source: source } },
+    { timestamp: "2026-04-01T13:00:01Z", type: "turn_context", payload: { model: "gpt-5.1-codex" } },
+    { timestamp: "2026-04-01T13:00:02Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>cwd</environment_context>" }] } },
+    { timestamp: "2026-04-01T13:00:03Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "add a flag please" }] } },
+    { timestamp: "2026-04-01T13:00:03Z", type: "event_msg", payload: { type: "user_message", message: "add a flag please" } },
+    { timestamp: "2026-04-01T13:00:04Z", type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Update File: a.ts\n@@\n-old\n+new\n+more\n*** End Patch" } },
+    { timestamp: "2026-04-01T13:00:05Z", type: "response_item", payload: { type: "function_call", name: "shell", arguments: "{\"command\":[\"ls\"]}" } },
+    { timestamp: "2026-04-01T13:00:06Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100 } } } },
+    { timestamp: "2026-04-01T13:00:07Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] } },
+    { timestamp: "2026-04-01T13:00:08Z", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 1500, cached_input_tokens: 1000, output_tokens: 150 } } } },
+  ];
+  writeFileSync(join(cx, "rollout-2026-04-01T13-00-00-aaa.jsonl"), jsonl(codexRows("cx1", "user")));
+  writeFileSync(join(cx, "rollout-2026-04-01T13-00-00-dup.jsonl"), jsonl(codexRows("cx1", "user")));
+  writeFileSync(join(cx, "rollout-2026-04-01T14-00-00-sub.jsonl"), jsonl(codexRows("cx2", "subagent")));
+
+  const cursorDir = join(home, ".config", "Cursor", "User", "globalStorage");
+  mkdirSync(cursorDir, { recursive: true });
+  const db = new DatabaseSync(join(cursorDir, "state.vscdb"));
+  db.exec("CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+  const put = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)");
+  put.run("composerData:c1", JSON.stringify({ composerId: "c1", createdAt: Date.parse("2026-05-05T16:00:00Z"), fullConversationHeadersOnly: [{ bubbleId: "b1", type: 1 }, { bubbleId: "b2", type: 2 }] }));
+  put.run("bubbleId:c1:b1", JSON.stringify({ type: 1, text: "make the button blue pls" }));
+  put.run("bubbleId:c1:b2", JSON.stringify({ type: 2, text: "Done.", modelInfo: { modelName: "claude-4.5-sonnet" }, tokenCount: { inputTokens: 500, outputTokens: 20 } }));
+  db.close();
+
+  const zip = zipSync({
+    "conversations.json": strToU8(JSON.stringify([{ id: "g1", create_time: Date.parse("2026-06-10T18:00:00Z") / 1000, mapping: {
+      a: { message: null },
+      b: { message: { author: { role: "system" }, content: { content_type: "text", parts: ["sys"] }, create_time: null } },
+      c: { message: { author: { role: "user" }, content: { content_type: "text", parts: ["thank you so much"] }, create_time: Date.parse("2026-06-10T18:00:00Z") / 1000 } },
+      d: { message: { author: { role: "assistant" }, content: { content_type: "text", parts: ["sure"] }, create_time: Date.parse("2026-06-10T18:00:05Z") / 1000, metadata: { model_slug: "gpt-4o" } } },
+    } }])),
+    "user.json": strToU8(JSON.stringify({ email: "me@chat.dev" })),
+  });
+  writeFileSync(join(root, "chatgpt.zip"), zip);
+  mkdirSync(join(root, "claude-export"), { recursive: true });
+  writeFileSync(join(root, "claude-export", "conversations.json"), JSON.stringify([{ uuid: "k1", name: "x", created_at: "2026-07-01T12:00:00Z", chat_messages: [
+    { sender: "human", text: "explain monads", content: [{ type: "text", text: "explain monads" }], created_at: "2026-07-01T12:00:00Z" },
+    { sender: "assistant", text: "Sure.", content: [{ type: "text", text: "Sure." }], created_at: "2026-07-01T12:00:09Z" },
+  ] }]));
+});
+
+afterAll(() => {
+  process.env.HOME = realHome;
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function run(ids?: string[]) {
+  const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [join(root, "chatgpt.zip"), join(root, "claude-export")] });
+  const sources = ids ? found.sources.filter((s) => ids.includes(s.id)) : found.sources;
+  const c = new Collector(window);
+  await collect(sources, found.bundles, c, () => {});
+  return { found, c, w: computeStats(c, sources, { year: 2026, timeZone: TZ, name: "tester", roast: true, now: Date.parse("2026-12-01T00:00:00Z") }) };
+}
+
+describe("text", () => {
+  it("counts manners and frustration", () => {
+    const t = analyze("please fix it, thanks. still not working wtf", "user");
+    expect([t.please, t.thanks, t.broken, t.swears, t.words]).toEqual([1, 1, 1, 1, 8]);
+    expect(analyze("You're absolutely right! I apologize.", "assistant")).toMatchObject({ absolutelyRight: 1, apologies: 1 });
+  });
+  it("counts patch lines", () => expect(countPatchLines("*** Begin Patch\n+++ a\n--- b\n+x\n-y\n+z")).toEqual({ added: 2, removed: 1 }));
+  it("cleans scratch project names", () => {
+    expect(cleanProject("2026-11-12-hill-climb-council-11ee2f13")).toBe("hill-climb-council");
+    expect(cleanProject("t3-54b63e5e")).toBeNull();
+    expect(cleanProject("posttr")).toBe("posttr");
+  });
+});
+
+describe("discovery", () => {
+  it("finds every tool and every account", async () => {
+    const { found } = await run();
+    expect(found.sources.map((s) => s.id)).toEqual(["claude-code", "claude-code-2", "codex", "cursor", "chatgpt", "claude-ai"]);
+    expect(found.sources.find((s) => s.id === "claude-code-2")?.account).toBe("me@work.dev");
+    expect(found.sources.find((s) => s.id === "chatgpt")?.account).toBe("me@chat.dev");
+  });
+});
+
+describe("parsing", () => {
+  it("reads claude code without double counting", async () => {
+    const { w } = await run(["claude-code"]);
+    expect(w.prompts).toBe(1);
+    expect(w.agentPrompts).toBe(1);
+    expect(w.replies).toBe(2);
+    expect(w.tokens).toMatchObject({ input: 101, output: 51, cacheRead: 1000, cacheWrite: 10 });
+    expect(w.code).toEqual({ added: 5, removed: 1, toolCalls: 3, shell: 1 });
+    expect(w.vibes).toMatchObject({ please: 1, swears: 1, broken: 1, absolutelyRight: 1 });
+    expect(w.projects).toEqual([{ name: "app", prompts: 1 }]);
+  });
+  it("labels agent-sent prompts on a second account", async () => {
+    const { w } = await run(["claude-code-2"]);
+    expect([w.prompts, w.agentPrompts, w.vibes.thanks]).toEqual([1, 1, 1]);
+  });
+  it("reads codex sessions, deltas and patches once", async () => {
+    const { w } = await run(["codex"]);
+    expect(w.prompts).toBe(1);
+    expect(w.agentPrompts).toBe(1);
+    expect(w.tokens).toMatchObject({ input: 1000, cacheRead: 2000, output: 300 });
+    expect(w.code).toMatchObject({ added: 4, removed: 2, shell: 2 });
+    expect(w.models[0]?.label).toBe("gpt-5.1-codex");
+  });
+  it("reads cursor, chatgpt and claude exports", async () => {
+    const { w } = await run(["cursor", "chatgpt", "claude-ai"]);
+    expect(w.prompts).toBe(3);
+    expect(w.replies).toBe(3);
+    expect(w.vibes).toMatchObject({ please: 1, thanks: 1 });
+    expect(w.sources.map((s) => s.tool).sort()).toEqual(["chatgpt", "claude-ai", "cursor"]);
+  });
+});
+
+describe("stats and cards", () => {
+  it("is deterministic", async () => {
+    const a = (await run()).w;
+    const b = (await run()).w;
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    expect(a.activeDays).toBe(7);
+    expect(a.toolCount).toBe(5);
+    expect(a.accountCount).toBe(6);
+  });
+  it("renders every card to a png", async () => {
+    const { w } = await run();
+    const cards = buildCards(w, { roast: true, hideProjects: false, now: Date.parse("2026-12-01T00:00:00Z") });
+    expect(cards.length).toBeGreaterThanOrEqual(10);
+    for (const card of cards) {
+      expect(card.svg).not.toMatch(/NaN|undefined|Infinity/);
+      expect(toPng(card.svg).subarray(1, 4).toString()).toBe("PNG");
+    }
+    expect(buildCards(w, { roast: false, hideProjects: true, now: 0 }).map((c) => c.slug)).not.toContain("projects");
+  });
+});
