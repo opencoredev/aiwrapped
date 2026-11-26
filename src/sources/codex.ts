@@ -97,14 +97,16 @@ const QUIET_EVENTS = new Set(["user_message", "token_count", "task_started", "th
 
 const STAMP = /"timestamp"\s*:\s*(?:"([^"]*)"|(\d+(?:\.\d+)?))/g;
 
-async function touchesWindow(file: string, inWindow: (ts: number) => boolean): Promise<boolean | null> {
+const stamped = (text: string, inWindow: (ts: number) => boolean): boolean => [...text.matchAll(STAMP)].some((m) => inWindow(m[1] !== undefined ? time(m[1]) : time(Number(m[2]))));
+
+async function touchesWindow(file: string, inWindow: (ts: number) => boolean): Promise<boolean> {
   const input = createReadStream(file, { encoding: "utf8" });
   const rl = createInterface({ input, crlfDelay: Infinity });
   try {
-    for await (const line of rl) for (const m of line.matchAll(STAMP)) if (inWindow(m[1] !== undefined ? time(m[1]) : time(Number(m[2])))) return true;
+    for await (const line of rl) if (stamped(line, inWindow)) return true;
     return false;
   } catch {
-    return null;
+    return false;
   } finally {
     rl.close();
     input.destroy();
@@ -207,15 +209,13 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
 
 const SAMPLE_BYTES = 64 * 1024;
 
-async function fingerprint(file: string, size: number): Promise<string | null> {
+async function readAt(file: string, position: number, length: number): Promise<Buffer | null> {
   try {
     const handle = await open(file, "r");
     try {
-      const head = Buffer.alloc(Math.min(SAMPLE_BYTES, size));
-      const tail = Buffer.alloc(Math.min(SAMPLE_BYTES, size - head.length));
-      await handle.read(head, 0, head.length, 0);
-      await handle.read(tail, 0, tail.length, size - tail.length);
-      return size + ":" + createHash("sha256").update(head).update(tail).digest("base64");
+      const buf = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buf, 0, length, position);
+      return buf.subarray(0, bytesRead);
     } finally {
       await handle.close();
     }
@@ -224,7 +224,17 @@ async function fingerprint(file: string, size: number): Promise<string | null> {
   }
 }
 
-export type CodexCopies = Map<string, { file: string; source: Source }[]>;
+const digest = (b: Buffer): string => createHash("sha256").update(b).digest("base64");
+
+function sessionOf(head: Buffer): string | undefined {
+  const nl = head.indexOf(10);
+  const o = obj(parseJson(head.subarray(0, nl < 0 ? head.length : nl).toString("utf8")));
+  return o?.type === "session_meta" ? str(obj(o.payload)?.id) : undefined;
+}
+
+interface Candidate { file: string; source: Source; size: number; head: string }
+
+export type CodexCopies = Map<string, Candidate[]>;
 
 export const codexCopies = (): CodexCopies => new Map();
 
@@ -251,28 +261,47 @@ export async function readCodex(source: Source, c: Collector, onFile: () => void
     if (startedAt(file) - LOCAL_TIME_SLACK_MS >= c.window.end) return;
     const s = await stat(file).catch(() => null);
     if (!s || s.mtimeMs < c.window.start) return;
-    const print = await fingerprint(file, s.size);
-    if (print) copies.set(print, [...(copies.get(print) ?? []), { file, source }]);
+    const head = await readAt(file, 0, Math.min(SAMPLE_BYTES, s.size));
+    if (!head) return;
+    const key = sessionOf(head) ?? file;
+    copies.set(key, [...(copies.get(key) ?? []), { file, source, size: s.size, head: digest(head) }]);
   });
   if (!shared) await flushCodex(copies, c);
+}
+
+async function covers(ref: Candidate, copy: Candidate, tail: Buffer): Promise<boolean> {
+  if (copy.size > SAMPLE_BYTES && copy.head !== ref.head) return false;
+  const same = await readAt(ref.file, copy.size - tail.length, tail.length);
+  return same !== null && same.equals(tail);
 }
 
 export async function flushCodex(copies: CodexCopies, c: Collector): Promise<void> {
   const inWindow = (ts: number) => c.inWindow(ts);
   const sessions = new Map<string, { best: Rollout; active: Set<string> }>();
-  await pool([...copies.values()], 6, async (same) => {
-    let r: Rollout | null = null;
-    for (const { file, source } of [...same].sort((a, b) => (a.file < b.file ? -1 : 1))) {
-      const touches = await touchesWindow(file, inWindow);
-      if (touches === null) continue;
-      if (touches) r = await readRollout(file, source, inWindow);
-      break;
-    }
-    if (!r) return;
+  const credit = (r: Rollout, source: Source) => {
     const cur = sessions.get(r.id) ?? { best: r, active: new Set<string>() };
-    for (const { source } of same) cur.active.add(source.id);
+    cur.active.add(source.id);
     if (better(r, cur.best)) cur.best = r;
     sessions.set(r.id, cur);
+  };
+  await pool([...copies.values()], 6, async (group) => {
+    const parsed: { copy: Candidate; rollout: Rollout }[] = [];
+    for (const copy of [...group].sort((x, y) => y.size - x.size || (x.file < y.file ? -1 : 1))) {
+      if (parsed.length > 0) {
+        const tail = await readAt(copy.file, Math.max(0, copy.size - SAMPLE_BYTES), Math.min(SAMPLE_BYTES, copy.size));
+        if (!tail) continue;
+        let ref: Rollout | undefined;
+        for (const p of parsed) if (!ref && (await covers(p.copy, copy, tail))) ref = p.rollout;
+        if (ref) {
+          if (stamped(tail.toString("utf8"), inWindow)) credit(ref, copy.source);
+          continue;
+        }
+      }
+      const r = (await touchesWindow(copy.file, inWindow)) ? await readRollout(copy.file, copy.source, inWindow) : null;
+      if (!r) continue;
+      parsed.push({ copy, rollout: r });
+      credit(r, copy.source);
+    }
   });
   for (const { best, active } of sessions.values()) {
     for (const id of active) c.present.add(id);

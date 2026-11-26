@@ -13,7 +13,7 @@ import { cleanProject, computeStats } from "./stats.js";
 import { analyze, countPatchLines, isInjected, lineCount, projectName } from "./text.js";
 import { mergeWrapped } from "./merge.js";
 import { viewer } from "./html.js";
-import { readCodex } from "./sources/codex.js";
+import { codexCopies, flushCodex, readCodex } from "./sources/codex.js";
 import { readClaudeCode } from "./sources/claude-code.js";
 import { readCursor } from "./sources/cursor.js";
 import type { Source } from "./types.js";
@@ -658,6 +658,35 @@ describe("copies of one session", () => {
     expect([w.prompts, w.accountCount]).toEqual([1, 1]);
     expect(read).toBeGreaterThan(size);
     expect(read).toBeLessThan(size * 1.5);
+  });
+  const snapshots = (prefix: string, id: string) => {
+    const at = (m: number) => new Date(Date.parse("2026-06-08T12:00:00Z") + m * 60_000).toISOString();
+    const prompt = (m: number) => ({ timestamp: at(m), type: "event_msg", payload: { type: "user_message", message: "step " + m } });
+    const rows = [{ timestamp: at(0), type: "session_meta", payload: { id } }, prompt(0), ...Array.from({ length: 2000 }, (_, i) => ({ timestamp: at(i), type: "response_item", payload: { type: "function_call_output", output: "x".repeat(1000) } }))];
+    rows.splice(1850, 0, prompt(1850));
+    rows.splice(1950, 0, prompt(1950));
+    return [1800, 1900, rows.length].map((n, i) => codexHome(prefix + i, "snap" + i + "@x.dev", rows.slice(0, n)));
+  };
+  it.skipIf(process.platform !== "linux")("reads append-only codex snapshots about once", async () => {
+    const homes = snapshots("cx-snap-", "same-11");
+    const size = statSync(homes[2]!.file).size;
+    const bytesRead = () => Number(/rchar: (\d+)/.exec(readFileSync("/proc/self/io", "utf8"))?.[1]);
+    const before = bytesRead();
+    const w = await collectCodex(homes.map((h) => h.dir));
+    const read = bytesRead() - before;
+    expect([w.prompts, w.accountCount]).toEqual([3, 3]);
+    expect(read).toBeLessThan(size * 1.5);
+  });
+  it("parses the next codex snapshot when the longest vanishes before it is parsed", async () => {
+    const homes = snapshots("cx-gone-", "same-12");
+    const found = await discover({ claudeDirs: [], codexDirs: homes.map((h) => h.dir), cursorDbs: [], imports: [], homes: [] });
+    const mine = found.sources.filter((s) => homes.some((h) => h.dir === s.path));
+    const c = new Collector(window);
+    const copies = codexCopies();
+    for (const s of mine) await readCodex(s, c, () => {}, copies);
+    rmSync(homes[2]!.file);
+    await flushCodex(copies, c);
+    expect([stats(c, mine).prompts, stats(c, mine).accountCount]).toEqual([2, 2]);
   });
   it("skips an unreadable codex rollout", async () => {
     const home = codexHome("cx-locked", "l@x.dev", codexRows("same-6", ["2026-06-02T12:00:00Z"]));
