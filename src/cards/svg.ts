@@ -36,8 +36,8 @@ export const rect = (x: number, y: number, w: number, h: number, fill: string, e
 export const circle = (cx: number, cy: number, r: number, fill: string, extra = ""): string =>
   `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${fill}" ${extra}/>`;
 
-export const doc = (bg: string, body: string): string =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect width="${W}" height="${H}" fill="${bg}"/>${body}</svg>`;
+export const doc = (bg: string, body: string, h = H): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${h}" viewBox="0 0 ${W} ${h}"><rect width="${W}" height="${h}" fill="${bg}"/>${body}</svg>`;
 
 export function seeded(seed: number): () => number {
   let s = seed >>> 0 || 1;

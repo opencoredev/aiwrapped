@@ -21,7 +21,13 @@ npx aiwrapped scan                       # see what's on this machine
 npx aiwrapped --roast --name you --open  # make the cards
 ```
 
-Cards, a `wrapped.json` with the numbers, and an `index.html` story viewer land in `./aiwrapped-<year>`.
+Cards, a square total for X, a `share.txt` post, a `wrapped.json` with the numbers, and an `index.html` story viewer land in `./aiwrapped-<year>`.
+
+Use more than one computer? Run it on each, copy the `wrapped.json` files to one place, and merge them:
+
+```sh
+npx aiwrapped merge laptop/wrapped.json desktop/wrapped.json --open
+```
 
 ## What it reads
 

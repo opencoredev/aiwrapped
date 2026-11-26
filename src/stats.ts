@@ -19,6 +19,7 @@ export interface Wrapped {
   replies: number;
   sessions: number;
   activeDays: number;
+  activeIndexes: number[];
   daysInYear: number;
   days: number[];
   longestStreak: { days: number; from: number; to: number };
@@ -56,16 +57,38 @@ export function cleanProject(name: string): string | null {
 
 const basenameOfHome = (process.env.HOME ?? process.env.USERPROFILE ?? "").split(/[\\/]/).pop() ?? "";
 
-const top = <K>(m: Map<K, number>): [K, number][] => [...m.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
-const inc = <K>(m: Map<K, number>, k: K, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
+export function longestStreak(sortedDays: number[]): { days: number; from: number; to: number } {
+  let streak = { days: 0, from: 0, to: 0 };
+  let run = { days: 0, from: 0 };
+  let last = -2;
+  for (const d of sortedDays) {
+    run = d === last + 1 ? { days: run.days + 1, from: run.from } : { days: 1, from: d };
+    if (run.days > streak.days) streak = { days: run.days, from: run.from, to: d };
+    last = d;
+  }
+  return streak;
+}
 
-function sourceLabels(sources: Source[]): Map<string, string> {
-  const byTool = new Map<ToolKind, Source[]>();
-  for (const s of sources) byTool.set(s.tool, [...(byTool.get(s.tool) ?? []), s]);
+export function busiestDay(days: number[]): { index: number; count: number } {
+  let busiest = { index: 0, count: 0 };
+  days.forEach((n, i) => {
+    if (n > busiest.count) busiest = { index: i, count: n };
+  });
+  return busiest;
+}
+
+export const peakOf = (hours: number[]): number => hours.reduce((best, n, h) => (n > (hours[best] ?? 0) ? h : best), 0);
+
+export function sourceLabels(sources: { id: string; tool: ToolKind }[]): Map<string, string> {
+  const byTool = new Map<ToolKind, string[]>();
+  for (const s of sources) byTool.set(s.tool, [...(byTool.get(s.tool) ?? []), s.id]);
   const out = new Map<string, string>();
-  for (const [tool, list] of byTool) list.forEach((s, i) => out.set(s.id, TOOL_LABEL[tool] + (list.length > 1 ? " #" + (i + 1) : "")));
+  for (const [tool, ids] of byTool) ids.forEach((id, i) => out.set(id, TOOL_LABEL[tool] + (ids.length > 1 ? " #" + (i + 1) : "")));
   return out;
 }
+
+const top = <K>(m: Map<K, number>): [K, number][] => [...m.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+const inc = <K>(m: Map<K, number>, k: K, by = 1) => m.set(k, (m.get(k) ?? 0) + by);
 
 export function computeStats(c: Collector, sources: Source[], opts: { year: number; timeZone: string; name: string | null; roast: boolean; now: number }): Wrapped {
   const clock = new Clock(opts.timeZone);
@@ -133,18 +156,8 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
   }
 
   const sortedDays = [...active].sort((a, b) => a - b);
-  let streak = { days: 0, from: 0, to: 0 };
-  let run = { days: 0, from: 0 };
-  let last = -2;
-  for (const d of sortedDays) {
-    run = d === last + 1 ? { days: run.days + 1, from: run.from } : { days: 1, from: d };
-    if (run.days > streak.days) streak = { days: run.days, from: run.from, to: d };
-    last = d;
-  }
-  let busiest = { index: 0, count: 0 };
-  days.forEach((n, i) => {
-    if (n > busiest.count) busiest = { index: i, count: n };
-  });
+  const streak = longestStreak(sortedDays);
+  const busiest = busiestDay(days);
 
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
   const modelTokens = new Map<string, { tokens: number; cost: number }>();
@@ -200,10 +213,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
   let longest = { prompts: 0, replies: 0 };
   for (const s of [...sessions.values()]) if (s.prompts + s.replies > longest.prompts + longest.replies) longest = s;
 
-  let peakHour = 0;
-  hours.forEach((n, h) => {
-    if (n > (hours[peakHour] ?? 0)) peakHour = h;
-  });
+  const peakHour = peakOf(hours);
 
   const w: Omit<Wrapped, "persona" | "roasts"> = {
     year: opts.year,
@@ -217,6 +227,7 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     replies,
     sessions: sessions.size,
     activeDays: active.size,
+    activeIndexes: sortedDays,
     daysInYear: total,
     days,
     longestStreak: streak,
@@ -238,6 +249,9 @@ export function computeStats(c: Collector, sources: Source[], opts: { year: numb
     projects: top(projects).slice(0, 5).map(([name, n]) => ({ name, prompts: n })),
     longestSession: longest,
   };
-  const persona = pickPersona(w, opts.now);
-  return { ...w, persona, roasts: opts.roast ? pickRoasts(w) : [] };
+  return finish(w, opts.roast, opts.now);
 }
+
+export type WrappedBase = Omit<Wrapped, "persona" | "roasts">;
+
+export const finish = (w: WrappedBase, roast: boolean, now: number): Wrapped => ({ ...w, persona: pickPersona(w, now), roasts: roast ? pickRoasts(w) : [] });

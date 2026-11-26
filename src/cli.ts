@@ -3,7 +3,9 @@ import { exec } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { buildCards } from "./cards/cards.js";
+import { buildCards, totalCard } from "./cards/cards.js";
+import { mergeWrapped } from "./merge.js";
+import { shareText } from "./share.js";
 import { Clock, localTimeZone } from "./clock.js";
 import { Collector } from "./collector.js";
 import { collect, discover } from "./discover.js";
@@ -22,6 +24,7 @@ usage
   npx aiwrapped [options]              make your cards
   npx aiwrapped demo                   make cards from sample data
   npx aiwrapped render <wrapped.json>  re-render cards from a saved wrapped.json
+  npx aiwrapped merge <a.json> <b.json> one set of cards from several machines
   npx aiwrapped prompt                 print the prompt to paste into your agent
 
 options
@@ -59,12 +62,20 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
     const file = String(i + 1).padStart(2, "0") + "-" + c.slug + ".png";
     return { file, title: c.title, png: toPng(c.svg) };
   });
-  for (const s of slides) await writeFile(join(out, s.file), s.png);
+  const square = totalCard(w);
+  const squareSlide = { file: "00-" + square.slug + ".png", title: square.title, png: toPng(square.svg) };
+  for (const s of [squareSlide, ...slides]) await writeFile(join(out, s.file), s.png);
+  const post = shareText(w);
+  await writeFile(join(out, "share.txt"), post);
   await writeFile(join(out, "wrapped.json"), JSON.stringify({ ...w, renderedAt: o.now, options: { roast: o.roast, hideProjects: o.hideProjects } }, null, 2));
   const html = join(out, "index.html");
-  await writeFile(html, viewer(w, slides));
+  await writeFile(html, viewer(w, [...slides, squareSlide]));
   log();
-  log(orange("done.") + " " + slides.length + " cards in " + out);
+  log(orange("done.") + " " + slides.length + " cards + 1 square in " + out);
+  log();
+  log(dim("ready to post (also in share.txt):"));
+  log(post.trimEnd());
+  log();
   log(dim("open ") + html);
   if (o.open) openPath(html);
   return html;
@@ -115,6 +126,13 @@ async function main(): Promise<void> {
     if (!file) throw new Error("usage: aiwrapped render <wrapped.json>");
     const w = JSON.parse(await readFile(file, "utf8")) as Wrapped;
     await writeOut({ ...w, name: name ?? w.name }, out, opts);
+    return;
+  }
+  if (cmd === "merge") {
+    const files = positionals.slice(1);
+    if (files.length < 2) throw new Error("usage: aiwrapped merge <a/wrapped.json> <b/wrapped.json> ...");
+    const list = await Promise.all(files.map(async (f) => JSON.parse(await readFile(f, "utf8")) as Wrapped));
+    await writeOut(mergeWrapped(list, { roast: opts.roast, now, name }), resolve(values.out ?? "aiwrapped-" + list[0]!.year + "-merged"), opts);
     return;
   }
   if (cmd === "demo") {

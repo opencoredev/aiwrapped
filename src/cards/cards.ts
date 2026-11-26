@@ -433,6 +433,44 @@ function spec(w: Wrapped, now: number): Frame {
   };
 }
 
+export function totalCard(w: Wrapped): Card {
+  const side = W;
+  const hero = w.cost > 0 ? money(w.cost) : w.tokens.total > 0 ? compact(w.tokens.total) : big(w.prompts);
+  const heroLabel = w.cost > 0 ? "OF COMPUTE, AT API PRICES" : w.tokens.total > 0 ? "TOKENS" : "PROMPTS";
+  const stats: [string, string][] = [
+    ["DAYS", comma(w.activeDays)],
+    ["PROMPTS", big(w.prompts)],
+    [w.tokens.total > 0 ? "TOKENS" : "REPLIES", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.replies)],
+  ];
+  const colW = CW / 3;
+  const row = stats.map(([label, value], i) => text(label, { x: M + i * colW, y: 650, size: 26, font: "monoBold", fill: P, opacity: 0.7, tracking: 0.06 }) + text(value, { x: M + i * colW, y: 748, size: fit(value, "display", colW - 30, 110), font: "display", fill: P }));
+  let x = M;
+  const strip = w.sources.map((s, i) => {
+    const bw = Math.max(8, CW * s.share);
+    const seg = rect(x, 790, Math.min(bw, W - M - x) - (i < w.sources.length - 1 ? 4 : 0), 44, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"');
+    x += bw;
+    return seg;
+  });
+  const legend = w.toolCount + (w.toolCount === 1 ? " TOOL, " : " TOOLS, ") + w.accountCount + (w.accountCount === 1 ? " ACCOUNT: " : " ACCOUNTS: ") + w.sources.slice(0, 4).map((s) => upper(s.label) + " " + Math.round(s.share * 100) + "%").join(" · ");
+  const body = [
+    rect(36, 36, W - 72, side - 72, "none", 'stroke="' + P + '" stroke-opacity="0.85" stroke-width="3"'),
+    text("AI WRAPPED / " + w.year, { y: 112, size: 28, font: "monoBold", fill: P, tracking: 0.08 }),
+    text("ONE TOTAL", { x: W - M, y: 112, size: 28, font: "mono", fill: P, anchor: "end", tracking: 0.08 }),
+    hline(140, P, 0.85),
+    text(w.name ? w.name.toLowerCase() + "'s year with ai" : "my year with ai", { y: 222, size: 80, font: "serif", fill: P }),
+    text(hero, { y: 498, size: fit(hero, "display", CW, 228, -0.01), font: "display", fill: S, tracking: -0.01 }),
+    text(heroLabel, { y: 550, size: 28, font: "monoBold", fill: P, tracking: 0.06 }),
+    hline(594, P, 0.4),
+    row.join(""),
+    strip.join(""),
+    text(legend, { y: 878, size: Math.min(24, fit(legend, "mono", CW, 24)), font: "mono", fill: P, opacity: 0.8 }),
+    hline(side - 138, P, 0.85),
+    text("$ npx aiwrapped", { y: side - 84, size: 28, font: "monoBold", fill: P }),
+    text("made locally. 0 bytes uploaded.", { x: W - M, y: side - 84, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
+  ].join("");
+  return { slug: "total-square", title: "the total, for x", svg: doc(I, body, side) };
+}
+
 export interface CardOptions { roast: boolean; hideProjects: boolean; now: number }
 
 export function buildCards(w: Wrapped, o: CardOptions): Card[] {

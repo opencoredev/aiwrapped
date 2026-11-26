@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildCards } from "./cards/cards.js";
+import { buildCards, totalCard } from "./cards/cards.js";
+import { shareText } from "./share.js";
 import { Clock } from "./clock.js";
 import { Collector } from "./collector.js";
 import { collect, discover } from "./discover.js";
@@ -173,6 +174,17 @@ describe("stats and cards", () => {
     expect(a.toolCount).toBe(5);
     expect(a.accountCount).toBe(6);
   });
+  it("merges machines into one total", async () => {
+    const { mergeWrapped } = await import("./merge.js");
+    const a = (await run(["claude-code", "codex"])).w;
+    const b = (await run(["cursor", "chatgpt"])).w;
+    const m = mergeWrapped([a, b], { roast: true, now: Date.parse("2026-12-01T00:00:00Z"), name: null });
+    expect(m.prompts).toBe(a.prompts + b.prompts);
+    expect(m.tokens.total).toBe(a.tokens.total + b.tokens.total);
+    expect(m.accountCount).toBe(4);
+    expect(m.activeDays).toBe(new Set([...a.activeIndexes, ...b.activeIndexes]).size);
+    expect(m.sources.map((s) => s.label).sort()).toEqual(["chatgpt", "claude code", "codex", "cursor"]);
+  });
   it("renders every card to a png", async () => {
     const { w } = await run();
     const cards = buildCards(w, { roast: true, hideProjects: false, now: Date.parse("2026-12-01T00:00:00Z") });
@@ -181,6 +193,8 @@ describe("stats and cards", () => {
       expect(card.svg).not.toMatch(/NaN|undefined|Infinity/);
       expect(toPng(card.svg).subarray(1, 4).toString()).toBe("PNG");
     }
+    expect(toPng(totalCard(w).svg).subarray(1, 4).toString()).toBe("PNG");
+    expect(shareText(w)).toContain("npx aiwrapped");
     expect(buildCards(w, { roast: false, hideProjects: true, now: 0 }).map((c) => c.slug)).not.toContain("projects");
   });
 });
