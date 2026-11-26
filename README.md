@@ -53,11 +53,14 @@ Cover, the receipts (days, tokens, compute at API list prices), your year as a p
 - Compute is an estimate: your token counts times public API list prices per model family. Subscriptions cost what they cost.
 - Lines of code are lines added by your agents' Write, Edit and `apply_patch` calls.
 - Dates use your machine's time zone (`--tz` to change it).
-- The same history always gives the same cards. Re-render from `wrapped.json` with `npx aiwrapped render aiwrapped-2026/wrapped.json`.
+- The same history on the same day gives the same cards. Re-render a saved run exactly with `npx aiwrapped render aiwrapped-2026/wrapped.json`.
+- If your logs start partway through the year, the cards say so ("oct 30 to nov 26, local logs only") instead of pretending it was the whole year. Claude Code deletes transcripts older than 30 days unless you raise `cleanupPeriodDays` in its settings, so set that now if you want a fuller recap next year.
 
 ## Privacy
 
-Everything runs locally in Node. The viewer is a single offline HTML file with a Content-Security-Policy that blocks all network access. Prompt text never leaves the parser: only counts are kept.
+The CLI runs locally in Node and makes no network requests. The viewer is a single offline HTML file with a Content-Security-Policy that blocks all network access. Prompt text never leaves the parser: only counts are kept, and account emails are masked in `scan` output.
+
+If you run it through an agent, the agent sees what the CLI prints (the source list and the share text), the same as any other command it runs for you. Run `npx aiwrapped` yourself if you'd rather it didn't.
 
 ## Requirements
 
