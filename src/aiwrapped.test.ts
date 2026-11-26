@@ -375,6 +375,10 @@ describe("fourth review", () => {
   it("pairs every codex mirror when a greedy match would strand two", async () => {
     expect(await userPrompts(codexDir("cx-chain", [item("2026-10-06T10:00:00Z"), ev("2026-10-06T10:00:08Z"), item("2026-10-06T10:00:09Z"), ev("2026-10-06T10:00:17Z")]))).toBe(2);
   });
+  it("pairs grouped codex mirrors that arrive items first", async () => {
+    expect(await userPrompts(codexDir("cx-grouped", [item("2026-10-06T10:00:00Z"), item("2026-10-06T10:00:01Z"), ev("2026-10-06T10:00:02Z"), ev("2026-10-06T10:00:03Z")]))).toBe(2);
+    expect(await userPrompts(codexDir("cx-same", [item("2026-10-06T10:00:00Z"), item("2026-10-06T10:00:00Z"), ev("2026-10-06T10:00:00Z"), ev("2026-10-06T10:00:00Z")]))).toBe(2);
+  });
   it("treats codex developer and system messages as turn boundaries", async () => {
     for (const role of ["developer", "system"]) {
       const sep = { timestamp: "2026-10-06T10:00:02Z", type: "response_item", payload: { type: "message", role, content: [{ type: "input_text", text: "note" }] } };

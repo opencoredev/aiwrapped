@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -220,18 +220,22 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
     ["index.html", viewer(w, [...slides, ...squares])],
   ];
   const lock = join(out, ".aiwrapped.lock");
+  let locked = false;
+  const release = (signal: NodeJS.Signals) => {
+    if (locked) rmSync(lock, { force: true });
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.on("SIGINT", release);
+  process.on("SIGTERM", release);
   try {
-    await writeFile(lock, String(process.pid), { flag: "wx" });
+    writeFileSync(lock, String(process.pid), { flag: "wx" });
+    locked = true;
   } catch (e) {
+    process.off("SIGINT", release);
+    process.off("SIGTERM", release);
     if (isObj(e) && e.code === "EEXIST") throw new Error("another aiwrapped run is writing to " + out + ". wait for it, or delete " + lock + " if none is running.");
     throw new Error("couldn't write to " + out + ": " + (e instanceof Error ? e.message : String(e)));
   }
-  const release = (signal: NodeJS.Signals) => {
-    rmSync(lock, { force: true });
-    process.exit(signal === "SIGINT" ? 130 : 143);
-  };
-  process.once("SIGINT", release);
-  process.once("SIGTERM", release);
   try {
     const owned = await claimOutput(out, outputs.map(([f]) => f));
     const next: Owned = new Map(outputs.map(([f, data]) => [f, [digest(data)]]));
@@ -252,9 +256,10 @@ async function writeOut(w: Wrapped, out: string, o: { roast: boolean; hideProjec
     if (current === null || current === "foreign" || current.toString("utf8") !== manifestJson(journal)) throw changed();
     await writeAtomic(join(out, MANIFEST), manifestJson(next));
   } finally {
+    rmSync(lock, { force: true });
+    locked = false;
     process.off("SIGINT", release);
     process.off("SIGTERM", release);
-    await rm(lock, { force: true });
   }
   log();
   log(orange("done.") + " " + slides.length + " cards + " + squares.length + (squares.length === 1 ? " square" : " squares") + " in " + out);

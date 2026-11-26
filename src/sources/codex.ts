@@ -51,23 +51,32 @@ function prompts(seq: Turn[]): { ts: number; text: string }[] {
     });
     const mirrored = new Set<number>();
     for (const ks of groups.values()) {
-      const rs = ks.sort((x, y) => segment[x]!.ts - segment[y]!.ts || x - y);
-      const best: { pairs: number; skew: number; take: boolean }[] = [{ pairs: 0, skew: 0, take: false }, { pairs: 0, skew: 0, take: false }];
-      for (let i = 2; i <= rs.length; i++) {
-        const skip = best[i - 1]!;
-        const x = segment[rs[i - 2]!]!;
-        const y = segment[rs[i - 1]!]!;
-        const dt = y.ts - x.ts;
-        const pair = x.kind !== y.kind && dt <= MIRROR_MS ? { pairs: best[i - 2]!.pairs + 1, skew: best[i - 2]!.skew + dt, take: true } : null;
-        best.push(pair && (pair.pairs > skip.pairs || (pair.pairs === skip.pairs && pair.skew < skip.skew)) ? pair : { ...skip, take: false });
+      const byTime = (x: number, y: number) => segment[x]!.ts - segment[y]!.ts || x - y;
+      const items = ks.filter((k) => segment[k]!.kind === "item").sort(byTime);
+      const events = ks.filter((k) => segment[k]!.kind === "event").sort(byTime);
+      type Cell = { pairs: number; skew: number; move: "item" | "event" | "pair" | null };
+      const dp: Cell[][] = Array.from({ length: items.length + 1 }, () => Array.from({ length: events.length + 1 }, (): Cell => ({ pairs: 0, skew: 0, move: null })));
+      const better = (x: Cell, y: Cell) => x.pairs > y.pairs || (x.pairs === y.pairs && x.skew < y.skew);
+      for (let i = 0; i <= items.length; i++) {
+        for (let j = 0; j <= events.length; j++) {
+          if (i === 0 && j === 0) continue;
+          let best: Cell | null = null;
+          if (i > 0) best = { ...dp[i - 1]![j]!, move: "item" };
+          if (j > 0 && (!best || better(dp[i]![j - 1]!, best))) best = { ...dp[i]![j - 1]!, move: "event" };
+          if (i > 0 && j > 0) {
+            const dt = Math.abs(segment[items[i - 1]!]!.ts - segment[events[j - 1]!]!.ts);
+            const prev = dp[i - 1]![j - 1]!;
+            const pair: Cell = { pairs: prev.pairs + 1, skew: prev.skew + dt, move: "pair" };
+            if (dt <= MIRROR_MS && (!best || better(pair, best))) best = pair;
+          }
+          dp[i]![j] = best!;
+        }
       }
-      for (let i = rs.length; i >= 2; ) {
-        if (best[i]!.take) {
-          const x = rs[i - 2]!;
-          const y = rs[i - 1]!;
-          mirrored.add(segment[x]!.kind === "item" ? x : y);
-          i -= 2;
-        } else i -= 1;
+      for (let i = items.length, j = events.length; i > 0 || j > 0; ) {
+        const move = dp[i]![j]!.move;
+        if (move === "pair") mirrored.add(items[i - 1]!);
+        if (move === "pair" || move === "item") i--;
+        if (move === "pair" || move === "event") j--;
       }
     }
     segment.forEach((r, k) => {
