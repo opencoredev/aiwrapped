@@ -172,8 +172,8 @@ function punched(w: Wrapped, today: number): Frame {
       text("ACTIVE", { x: M + 28, y: 1740, size: 24, font: "mono", fill: I }),
       rect(M + 160, 1712, 14, 34, S, 'rx="2"'),
       text("TOP 25%", { x: M + 188, y: 1740, size: 24, font: "mono", fill: I }),
-      logWindow(w).partial ? '<line x1="' + (M + 320) + '" y1="1742" x2="' + (M + 336) + '" y2="1714" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 352, y: 1740, size: 24, font: "mono", fill: I }) : "",
-      text(w.busiestDay.count > 0 ? comma(w.busiestDay.count) + " PROMPTS ON YOUR BIGGEST DAY" : "", { x: W - M, y: 1740, size: 24, font: "mono", fill: I, anchor: "end" }),
+      logWindow(w).partial ? '<line x1="' + (M + 300) + '" y1="1742" x2="' + (M + 316) + '" y2="1714" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("NO LOGS", { x: M + 330, y: 1740, size: 24, font: "mono", fill: I }) : "",
+      text(w.busiestDay.count > 0 ? comma(w.busiestDay.count) + " PROMPTS, BIGGEST DAY" : "", { x: W - M, y: 1740, size: 24, font: "mono", fill: I, anchor: "end" }),
     ].join(""),
   };
 }

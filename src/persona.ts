@@ -42,7 +42,7 @@ export function pickRoasts(w: Base): string[] {
   add(v.swears / 25, `you swore at a computer ${compact(v.swears)} times. it did not care.`);
   add(v.caps / 10, `you yelled in all caps ${compact(v.caps)} times.`);
   add(w.lateNightPct / 15, `${w.lateNightPct}% of your prompts came after midnight. go to bed.`);
-  add(w.cost / 800, `you burned ${money(w.cost)} of compute. your landlord would like a word.`);
+  add(w.cost / 800, `you burned ${money(w.cost)} of compute at api prices. your landlord would like a word.`);
   if (w.prompts > 100 && w.avgPromptWords > 0 && w.avgPromptWords < 12) add(12 / w.avgPromptWords, `your average prompt was ${w.avgPromptWords} words. "fix it" is not a spec.`);
   if (w.prompts > 200) add(v.please === 0 ? 2 : w.prompts / Math.max(1, v.please) / 80, v.please === 0 ? "you said please zero times. when the robots take over, you go first." : `you said please ${compact(v.please)} times in ${compact(w.prompts)} prompts. noted.`);
   add(w.prompts > 0 ? w.agentPrompts / w.prompts : 0, `your agents messaged each other ${compact(w.agentPrompts)} times. you're middle management now.`);
