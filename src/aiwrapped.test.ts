@@ -865,7 +865,7 @@ describe("stats and cards", () => {
     expect(m.tokens.total).toBe(a.tokens.total + b.tokens.total);
     expect(m.accountCount).toBe(4);
     expect(mergeWrapped([a, { ...b, accountKeys: [...a.accountKeys], accountCount: a.accountKeys.length }], { roast: false, now: 0, name: null }).accountCount).toBe(a.accountCount);
-    expect(() => mergeWrapped([a, { ...b, accountKeys: [] }], { roast: false, now: 0, name: null })).toThrow(/older aiwrapped/);
+    expect(() => mergeWrapped([a, { ...b, accountKeys: [] }], { roast: false, now: 0, name: null })).toThrow(/older aiwrap\b/);
     expect(m.activeDays).toBe(new Set([...a.activeIndexes, ...b.activeIndexes]).size);
     expect(m.sources.map((s) => s.label).sort()).toEqual(["chatgpt", "claude code", "codex", "cursor"]);
     expect(() => mergeWrapped([a, a], { roast: false, now: 0, name: null })).toThrow(/same history/);
@@ -900,7 +900,7 @@ describe("stats and cards", () => {
       expect(toPng(card.svg).subarray(1, 4).toString()).toBe("PNG");
     }
     expect(toPng(totalCard(w).svg).subarray(1, 4).toString()).toBe("PNG");
-    expect(shareText(w)).toContain("npx aiwrapped");
+    expect(shareText(w)).toContain("npx aiwrap\n");
     expect(buildCards(w, { roast: false, hideProjects: true, today: 0 }).map((c) => c.slug)).not.toContain("projects");
   });
 
@@ -1069,7 +1069,7 @@ describe("stats and cards", () => {
         expect(num(unit, "x"), at).toBeCloseTo(96 + statW + 36, 0);
         expect(num(unit, "x") + measure("replies per prompt", "medium", 40), at).toBeLessThanOrEqual(1080 - 96 + 1);
         // Nothing reaches the footer's cap height.
-        const foot = /<text [^>]*>npx aiwrapped<\/text>/.exec(svg)?.[0] ?? "";
+        const foot = /<text [^>]*>npx aiwrap<\/text>/.exec(svg)?.[0] ?? "";
         expect(num(foot, "y"), at).toBe(1808);
         expect(statY + 12, at).toBeLessThan(1808 - 28);
       }
@@ -1117,7 +1117,7 @@ describe("stats and cards", () => {
     expect(roastCard?.title).toBe("off the record");
     expect(roastCard?.svg).toContain(">off the record<");
     expect(roastSquare(w)?.svg).toContain(">off the record<");
-    expect(roastSquare(w)?.svg).toContain(">npx aiwrapped --roast<");
+    expect(roastSquare(w)?.svg).toContain(">npx aiwrap --roast<");
     expect(viewer(w, [])).not.toMatch(/need to talk/i);
     for (const f of ["cards/cards.ts", "persona.ts", "html.ts", "share.ts"]) expect(readFileSync(join(import.meta.dirname, f), "utf8"), f).not.toMatch(/need to talk/i);
   });
@@ -1278,8 +1278,8 @@ describe("stats and cards", () => {
   it("keeps story cards to the statement and the command, with no header bar", async () => {
     const { w } = await run();
     for (const card of buildCards(w, { roast: true, hideProjects: false, today: 334 })) {
-      expect(card.svg, card.slug).not.toContain(">aiwrapped<");
-      expect(card.svg, card.slug).toContain(">npx aiwrapped<");
+      expect(card.svg, card.slug).not.toContain(">aiwrap<");
+      expect(card.svg, card.slug).toContain(">npx aiwrap<");
       // Inter Display or Inter, Medium or SemiBold, nothing else.
       for (const m of card.svg.matchAll(/font-family="([^"]+)" font-weight="(\d+)"/g)) {
         expect(["Inter", "Inter Display"], card.slug).toContain(m[1]);
@@ -1543,9 +1543,10 @@ function fixturePngs(font: Buffer): Record<(typeof FIXTURE_KEYS)[number], Buffer
 
 describe("emoji font", () => {
   const dir = join(root, "fonts");
-  const saved = process.env.AIWRAPPED_EMOJI_FONT;
+  const saved = process.env.AIWRAP_EMOJI_FONT;
+  const savedLegacy = process.env.AIWRAPPED_EMOJI_FONT;
   const useFont = (setting: string) => {
-    process.env.AIWRAPPED_EMOJI_FONT = setting;
+    process.env.AIWRAP_EMOJI_FONT = setting;
     resetEmojiCache();
   };
   const writeFont = (name: string, bytes: Uint8Array) => {
@@ -1555,19 +1556,23 @@ describe("emoji font", () => {
     return p;
   };
   afterEach(() => {
-    if (saved === undefined) delete process.env.AIWRAPPED_EMOJI_FONT;
-    else process.env.AIWRAPPED_EMOJI_FONT = saved;
+    if (saved === undefined) delete process.env.AIWRAP_EMOJI_FONT;
+    else process.env.AIWRAP_EMOJI_FONT = saved;
+    if (savedLegacy === undefined) delete process.env.AIWRAPPED_EMOJI_FONT;
+    else process.env.AIWRAPPED_EMOJI_FONT = savedLegacy;
     resetEmojiCache();
   });
 
-  it("picks the font from AIWRAPPED_EMOJI_FONT, then Apple Color Emoji on macOS only", () => {
+  it("picks the font from AIWRAP_EMOJI_FONT (or the older AIWRAPPED_EMOJI_FONT), then Apple Color Emoji on macOS only", () => {
     expect(emojiFontSource({}, "darwin")).toEqual({ kind: "font", path: APPLE_EMOJI_FONT });
-    expect(emojiFontSource({ AIWRAPPED_EMOJI_FONT: "" }, "darwin")).toEqual({ kind: "font", path: APPLE_EMOJI_FONT });
+    expect(emojiFontSource({ AIWRAP_EMOJI_FONT: "" }, "darwin")).toEqual({ kind: "font", path: APPLE_EMOJI_FONT });
     expect(emojiFontSource({}, "linux")).toEqual({ kind: "bundled" });
     expect(emojiFontSource({}, "win32")).toEqual({ kind: "bundled" });
-    expect(emojiFontSource({ AIWRAPPED_EMOJI_FONT: " NONE " }, "darwin")).toEqual({ kind: "bundled" });
-    expect(emojiFontSource({ AIWRAPPED_EMOJI_FONT: "fallback" }, "darwin")).toEqual({ kind: "bundled" });
-    expect(emojiFontSource({ AIWRAPPED_EMOJI_FONT: "/fonts/x.ttc" }, "linux")).toEqual({ kind: "font", path: "/fonts/x.ttc" });
+    expect(emojiFontSource({ AIWRAP_EMOJI_FONT: " NONE " }, "darwin")).toEqual({ kind: "bundled" });
+    expect(emojiFontSource({ AIWRAP_EMOJI_FONT: "fallback" }, "darwin")).toEqual({ kind: "bundled" });
+    expect(emojiFontSource({ AIWRAP_EMOJI_FONT: "/fonts/x.ttc" }, "linux")).toEqual({ kind: "font", path: "/fonts/x.ttc" });
+    expect(emojiFontSource({ AIWRAPPED_EMOJI_FONT: "none" }, "darwin")).toEqual({ kind: "bundled" });
+    expect(emojiFontSource({ AIWRAP_EMOJI_FONT: "/fonts/new.ttc", AIWRAPPED_EMOJI_FONT: "none" }, "darwin")).toEqual({ kind: "font", path: "/fonts/new.ttc" });
   });
 
   it("pulls the exact sbix PNGs out of a collection, reading the font once", () => {

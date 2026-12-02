@@ -1,4 +1,4 @@
-// Packs aiwrapped the way npm publishes it, installs the tarball into a fresh project, and runs the
+// Packs aiwrap the way npm publishes it, installs the tarball into a fresh project, and runs the
 // installed bin on sample data. Run after `pnpm build`: `pnpm run check-package`.
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -65,7 +65,7 @@ function pngSize(png) {
   return "no IEND";
 }
 
-const temporary = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), "aiwrapped-package-"));
+const temporary = await mkdtemp(path.join(process.env.TMPDIR || tmpdir(), "aiwrap-package-"));
 const run = (command, args, cwd, env = {}) =>
   execFileSync(command, args, {
     cwd,
@@ -94,6 +94,10 @@ try {
   await mkdir(unpacked);
   run("tar", ["-xzf", path.join(temporary, pack.filename), "-C", unpacked], root);
   const packedFile = (file) => readFile(path.join(unpacked, "package", file));
+  const expectedName = "aiwrap";
+  const packedManifest = JSON.parse(await packedFile("package.json"));
+  if (packedManifest.name !== expectedName) throw new Error(`package name is ${packedManifest.name}, not ${expectedName}`);
+  if (packedManifest.bin?.[expectedName] !== "dist/cli.js") throw new Error(`bin ${expectedName} must point at dist/cli.js`);
   for (const name of EMOJI) {
     const png = await packedFile(`assets/emoji/${name}.png`);
     const size = pngSize(png);
@@ -114,9 +118,9 @@ try {
   run("npm", ["install", "--no-audit", "--no-fund", path.join(temporary, pack.filename)], consumer);
 
   const out = path.join(temporary, "demo-out");
-  const bin = path.join(consumer, "node_modules", ".bin", "aiwrapped");
+  const bin = path.join(consumer, "node_modules", ".bin", "aiwrap");
   // Force the bundled Twemoji so the check is the same on every OS.
-  run(bin, ["demo", "--no-video", "--out", out], consumer, { AIWRAPPED_EMOJI_FONT: "none" });
+  run(bin, ["demo", "--no-video", "--out", out], consumer, { AIWRAP_EMOJI_FONT: "none" });
 
   const html = await readFile(path.join(out, "index.html"), "utf8");
   if (!html.includes("<html")) throw new Error("index.html is not an HTML page");

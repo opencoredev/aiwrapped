@@ -52,17 +52,17 @@ async function readManifest(out: string): Promise<Owned> {
   const raw = await regularFile(join(out, MANIFEST));
   const owned: Owned = new Map();
   if (raw === null) return owned;
-  if (raw === "foreign") throw refuse(out, "a " + MANIFEST + " aiwrapped can't read");
+  if (raw === "foreign") throw refuse(out, "a " + MANIFEST + " aiwrap can't read");
   let v: unknown;
   try {
     v = JSON.parse(raw.toString("utf8"));
   } catch {
-    throw refuse(out, "a " + MANIFEST + " aiwrapped can't read");
+    throw refuse(out, "a " + MANIFEST + " aiwrap can't read");
   }
-  if (!isObj(v) || v.format !== MANIFEST_FORMAT || !isObj(v.files)) throw refuse(out, "a " + MANIFEST + " from another version of aiwrapped");
+  if (!isObj(v) || v.format !== MANIFEST_FORMAT || !isObj(v.files)) throw refuse(out, "a " + MANIFEST + " from another version of aiwrap");
   for (const [name, value] of Object.entries(v.files)) {
     const hashes = typeof value === "string" ? [value] : value;
-    if (!OWNED_NAME.test(name) || !Array.isArray(hashes) || hashes.length === 0 || !hashes.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) throw refuse(out, "a " + MANIFEST + " aiwrapped didn't write");
+    if (!OWNED_NAME.test(name) || !Array.isArray(hashes) || hashes.length === 0 || !hashes.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) throw refuse(out, "a " + MANIFEST + " aiwrap didn't write");
     owned.set(name, hashes as string[]);
   }
   return owned;
@@ -77,7 +77,7 @@ async function claimOutput(out: string, files: string[]): Promise<Owned> {
   const owned = await readManifest(out);
   const foreign: string[] = [];
   for (const f of new Set([...files, ...owned.keys()])) if (!(await stillOurs(out, f, owned))) foreign.push(f);
-  if (foreign.length > 0) throw refuse(out, "files aiwrapped didn't make, or that changed since (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + ")");
+  if (foreign.length > 0) throw refuse(out, "files aiwrap didn't make, or that changed since (" + foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", ..." : "") + ")");
   return owned;
 }
 
@@ -148,7 +148,7 @@ export async function writeOut(w: Wrapped, out: string, o: WriteOptions): Promis
   } catch (e) {
     process.off("SIGINT", release);
     process.off("SIGTERM", release);
-    if (isObj(e) && e.code === "EEXIST") throw new Error("another aiwrapped run is writing to " + out + ". wait for it, or delete " + lock + " if none is running.");
+    if (isObj(e) && e.code === "EEXIST") throw new Error("another aiwrap run is writing to " + out + ". wait for it, or delete " + lock + " if none is running.");
     throw new Error("couldn't write to " + out + ": " + (e instanceof Error ? e.message : String(e)));
   }
   try {
@@ -157,7 +157,7 @@ export async function writeOut(w: Wrapped, out: string, o: WriteOptions): Promis
     const journal: Owned = new Map(owned);
     for (const [f, [h]] of next) journal.set(f, [...new Set([...(owned.get(f) ?? []), h!])]);
     await writeAtomic(join(out, MANIFEST), manifestJson(journal));
-    const changed = () => new Error(out + " changed while aiwrapped was writing. run it again, or pick an empty folder with --out.");
+    const changed = () => new Error(out + " changed while aiwrap was writing. run it again, or pick an empty folder with --out.");
     for (const [f, data] of outputs) {
       if (!(await stillOurs(out, f, journal))) throw changed();
       await writeAtomic(join(out, f), data);

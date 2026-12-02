@@ -157,7 +157,7 @@ const caption = (c: Ctx, s: string, o: { x?: number; y: number; anchor?: "start"
   text(s, { x: o.x, y: o.y, size: CAPTION, font: "medium", fill: c.t.ink3, anchor: o.anchor, kin: o.d !== undefined ? kin("fade", o.d) : undefined });
 
 /** A card is one statement on a flat color, with only the command at the bottom edge. */
-function compose(w: Wrapped, tone: ToneKey, make: (c: Ctx) => string, h = H, command = "npx aiwrapped"): string {
+function compose(w: Wrapped, tone: ToneKey, make: (c: Ctx) => string, h = H, command = "npx aiwrap"): string {
   const c: Ctx = { w, d: new Defs(), t: TONES[tone] };
   const body = make(c) + caption(c, command, { y: footY(h) });
   return doc(c.t.bg, body, h, c.d.toString());
@@ -893,7 +893,7 @@ export function totalCard(w: Wrapped): Card {
       const hero = w.cost > 0 ? money(w.cost) : w.tokens.total > 0 ? compact(w.tokens.total) : big(w.prompts);
       const heroLabel = w.cost > 0 ? "at api prices" : w.tokens.total > 0 ? "tokens" : "prompts";
       // The year sits top right, so the left names only the person and, for a partial log, its dates.
-      const who = [w.name, logWindow(w).partial ? windowText(w) : null].filter((x) => x !== null).join(" · ") || "aiwrapped";
+      const who = [w.name, logWindow(w).partial ? windowText(w) : null].filter((x) => x !== null).join(" · ") || "aiwrap";
       const size = fit(hero, "semibold", CW, 240, HERO);
       const heroY = 270 + size * CAP;
       const stats: [string, string][] = [
@@ -955,7 +955,7 @@ export function roastSquare(w: Wrapped): Card | null {
       ].join("");
     },
     side,
-    "npx aiwrapped --roast",
+    "npx aiwrap --roast",
   );
   return { slug: "roast-square", title: "the roast, for x", svg };
 }

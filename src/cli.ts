@@ -13,15 +13,15 @@ import { SAMPLE_SOURCES, sampleCollector } from "./sample.js";
 import { ACCOUNT_KEY, accountCountOf, busiestDay, computeStats, finish, longestStreak, peakOf, type Wrapped } from "./stats.js";
 import { TOOL_LABEL, type ToolKind } from "./types.js";
 
-const HELP = `aiwrapped: your year with ai, made on your machine.
+const HELP = `aiwrap: your year with ai, made on your machine.
 
 usage
-  npx aiwrapped scan [--json]          list the histories found on this machine
-  npx aiwrapped [options]              make your cards
-  npx aiwrapped demo                   make cards from sample data
-  npx aiwrapped render <wrapped.json>  re-render cards from a saved wrapped.json
-  npx aiwrapped merge <a.json> <b.json> one set of cards from several machines
-  npx aiwrapped prompt                 print the prompt to paste into your agent
+  npx aiwrap scan [--json]          list the histories found on this machine
+  npx aiwrap [options]              make your cards
+  npx aiwrap demo                   make cards from sample data
+  npx aiwrap render <wrapped.json>  re-render cards from a saved wrapped.json
+  npx aiwrap merge <a.json> <b.json> one set of cards from several machines
+  npx aiwrap prompt                 print the prompt to paste into your agent
 
 options
   --sources <ids>       comma-separated ids from \`scan\` (default: all). --import files are always included
@@ -35,12 +35,12 @@ options
   --name <name>         printed on the cards
   --roast               add the roast card
   --hide-projects       leave project names off the cards
-  --out <dir>           default: ./aiwrapped-<year>
+  --out <dir>           default: ./aiwrap-<year>
   --open                open the cards when done
   --no-video            skip wrapped.mp4 (made when ffmpeg is installed)
   --json                print stats as JSON
 
-nothing is uploaded. aiwrapped makes no network requests.`;
+nothing is uploaded. aiwrap makes no network requests.`;
 
 const maskAccount = (a: string): string =>
   a.replace(/[^@\s/\\]+@[^@\s/\\]+/g, (email) => {
@@ -113,7 +113,7 @@ function consistent(w: Wrapped): boolean {
 function asWrapped(raw: unknown, file: string): Wrapped {
   const legacy = isObj(raw) && (raw.accountKeys === undefined || (Array.isArray(raw.accountKeys) && raw.accountKeys.length > 0 && raw.accountKeys.every((k) => typeof k === "string" && /^[0-9a-f]{12}$/.test(k))));
   const v = legacy ? { ...raw, accountKeys: [] } : raw;
-  if (!isWrapped(v) || !consistent(v)) throw new Error(file + " isn't a wrapped.json from this version of aiwrapped. make it again with `npx aiwrapped`.");
+  if (!isWrapped(v) || !consistent(v)) throw new Error(file + " isn't a wrapped.json from this version of aiwrap. make it again with `npx aiwrap`.");
   return v;
 }
 
@@ -155,7 +155,7 @@ async function main(): Promise<void> {
   const clock = new Clock(timeZone);
   const year = values.year ? Number(values.year) : clock.parts(now).year;
   if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new Error("--year must be a year like 2026");
-  const out = resolve(values.out ?? "aiwrapped-" + year);
+  const out = resolve(values.out ?? "aiwrap-" + year);
   const opts = { roast: values.roast ?? false, hideProjects: values["hide-projects"] ?? false, now, open: values.open ?? false, video: !(values["no-video"] ?? false) };
   const name = values.name?.trim().slice(0, 24) || null;
 
@@ -163,13 +163,13 @@ async function main(): Promise<void> {
 
   if (cmd === "render") {
     const file = positionals[1];
-    if (!file) throw new Error("usage: aiwrapped render <wrapped.json>");
+    if (!file) throw new Error("usage: aiwrap render <wrapped.json>");
     const raw: unknown = JSON.parse(await readFile(file, "utf8"));
     const w = asWrapped(raw, file);
     const saved: Saved = isObj(raw) ? { renderedAt: typeof raw.renderedAt === "number" ? raw.renderedAt : undefined, options: isObj(raw.options) ? { roast: raw.options.roast === true, hideProjects: raw.options.hideProjects === true } : undefined } : {};
     const roast = values.roast ?? saved.options?.roast ?? false;
     const base = { ...w, name: name ?? w.name };
-    await writeOut(roast ? finish(base, true, saved.renderedAt ?? now) : base, resolve(values.out ?? "aiwrapped-" + w.year), {
+    await writeOut(roast ? finish(base, true, saved.renderedAt ?? now) : base, resolve(values.out ?? "aiwrap-" + w.year), {
       roast,
       hideProjects: values["hide-projects"] ?? saved.options?.hideProjects ?? false,
       now: saved.renderedAt ?? now,
@@ -180,15 +180,15 @@ async function main(): Promise<void> {
   }
   if (cmd === "merge") {
     const files = positionals.slice(1);
-    if (files.length < 2) throw new Error("usage: aiwrapped merge <a/wrapped.json> <b/wrapped.json> ...");
+    if (files.length < 2) throw new Error("usage: aiwrap merge <a/wrapped.json> <b/wrapped.json> ...");
     const list = await Promise.all(files.map(async (f) => asWrapped(JSON.parse(await readFile(f, "utf8")), f)));
-    await writeOut(mergeWrapped(list, { roast: opts.roast, now, name }), resolve(values.out ?? "aiwrapped-" + list[0]!.year + "-merged"), opts);
+    await writeOut(mergeWrapped(list, { roast: opts.roast, now, name }), resolve(values.out ?? "aiwrap-" + list[0]!.year + "-merged"), opts);
     return;
   }
   if (cmd === "demo") {
     const c = sampleCollector(year, clock.startOfYear(year), clock.startOfYear(year + 1));
     const w = computeStats(c, SAMPLE_SOURCES, { year, timeZone, name: name ?? "demo", roast: true, now });
-    await writeOut(w, resolve(values.out ?? "aiwrapped-demo"), { ...opts, roast: true });
+    await writeOut(w, resolve(values.out ?? "aiwrap-demo"), { ...opts, roast: true });
     return;
   }
 
@@ -204,9 +204,9 @@ async function main(): Promise<void> {
 
   const wanted = values.sources?.split(",").map((s) => s.trim()).filter(Boolean);
   const unknown = wanted?.filter((id) => !found.sources.some((s) => s.id === id)) ?? [];
-  if (unknown.length > 0) throw new Error("unknown source id: " + unknown.join(", ") + ". run `npx aiwrapped scan` to list ids.");
+  if (unknown.length > 0) throw new Error("unknown source id: " + unknown.join(", ") + ". run `npx aiwrap scan` to list ids.");
   const sources = wanted ? found.sources.filter((s) => wanted.includes(s.id) || found.bundles.has(s.id)) : found.sources;
-  if (sources.length === 0) throw new Error("nothing to read. run `npx aiwrapped scan`, or add an export with --import.");
+  if (sources.length === 0) throw new Error("nothing to read. run `npx aiwrap scan`, or add an export with --import.");
 
   const c = new Collector({ start: clock.startOfYear(year), end: clock.startOfYear(year + 1) });
   await collect(sources, found.bundles, c, (s, done) => {

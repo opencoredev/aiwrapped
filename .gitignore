@@ -1,5 +1,6 @@
 node_modules
 dist
 aiwrapped-*
+aiwrap-*
 *.log
 .DS_Store

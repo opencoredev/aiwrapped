@@ -357,7 +357,7 @@ video.onclick = async () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "aiwrapped-" + data.year + (MIME.startsWith("video/mp4") ? ".mp4" : ".webm");
+    a.download = "aiwrap-" + data.year + (MIME.startsWith("video/mp4") ? ".mp4" : ".webm");
     document.body.appendChild(a);
     a.click();
     a.remove();

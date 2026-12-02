@@ -102,7 +102,7 @@ export async function makeVideo(frames: readonly VideoFrame[], o: { bin?: string
   const durations = beatDurations(beats.length);
   let dir: string | undefined;
   try {
-    dir = await mkdtemp(join(tmpdir(), "aiwrapped-video-"));
+    dir = await mkdtemp(join(tmpdir(), "aiwrap-video-"));
     const paths = await Promise.all(
       beats.map(async (b, i) => {
         const p = join(dir!, String(i).padStart(2, "0") + ".png");

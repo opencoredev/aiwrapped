@@ -1,10 +1,10 @@
 {
-  "name": "aiwrapped",
+  "name": "aiwrap",
   "version": "0.1.0",
   "description": "Your year with AI, wrapped. Story cards from your Claude Code, Codex, Cursor, ChatGPT and Claude history, made on your machine.",
   "type": "module",
   "bin": {
-    "aiwrapped": "dist/cli.js"
+    "aiwrap": "dist/cli.js"
   },
   "files": [
     "dist",

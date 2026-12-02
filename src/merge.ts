@@ -14,7 +14,7 @@ export function mergeWrapped(list: Wrapped[], o: { roast: boolean; now: number; 
     if (overlap > 0) throw new Error(overlap + " sessions show up in more than one of those files, so it looks like the same history twice. merge each machine once.");
     for (const k of w.sessionKeys) seen.add(k);
   }
-  if (list.some((w) => w.accountKeys.length === 0 && w.accountCount > 0)) throw new Error("one of those wrapped.json files is from an older aiwrapped, so its accounts can't be matched. make it again with `npx aiwrapped` on that machine.");
+  if (list.some((w) => w.accountKeys.length === 0 && w.accountCount > 0)) throw new Error("one of those wrapped.json files is from an older aiwrap, so its accounts can't be matched. make it again with `npx aiwrap` on that machine.");
   const accountKeys = [...new Set(list.flatMap((w) => w.accountKeys))].sort();
   const accountCount = accountCountOf(accountKeys);
   const sources = list.flatMap((w, m) => w.sources.map((s) => ({ ...s, id: "m" + (m + 1) + ":" + s.id })));

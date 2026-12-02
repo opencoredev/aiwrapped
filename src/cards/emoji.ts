@@ -34,11 +34,11 @@ export const APPLE_EMOJI_FONT = "/System/Library/Fonts/Apple Color Emoji.ttc";
 export type EmojiFontSource = { kind: "bundled" } | { kind: "font"; path: string };
 
 /**
- * Where emoji artwork comes from. `AIWRAPPED_EMOJI_FONT` wins: a path to a `.ttc`/`.ttf` with an `sbix` table,
+ * Where emoji artwork comes from. `AIWRAP_EMOJI_FONT` (or the older `AIWRAPPED_EMOJI_FONT`) wins: a path to a `.ttc`/`.ttf` with an `sbix` table,
  * or `none`/`fallback` for the bundled Twemoji. Otherwise macOS uses its installed Apple Color Emoji.
  */
 export function emojiFontSource(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): EmojiFontSource {
-  const setting = env.AIWRAPPED_EMOJI_FONT?.trim();
+  const setting = (env.AIWRAP_EMOJI_FONT ?? env.AIWRAPPED_EMOJI_FONT)?.trim();
   if (setting !== undefined && setting !== "") {
     const lower = setting.toLowerCase();
     return lower === "none" || lower === "fallback" ? { kind: "bundled" } : { kind: "font", path: setting };
@@ -49,7 +49,7 @@ export function emojiFontSource(env: NodeJS.ProcessEnv = process.env, platform: 
 const bundled = new Map<Emoji, string>();
 let system: ReadonlyMap<Emoji, string> | undefined;
 
-/** Forgets the loaded font and bundled PNGs so the next `emojiUrl` call re-reads `AIWRAPPED_EMOJI_FONT`. */
+/** Forgets the loaded font and bundled PNGs so the next `emojiUrl` call re-reads `AIWRAP_EMOJI_FONT`. */
 export function resetEmojiCache(): void {
   bundled.clear();
   system = undefined;
