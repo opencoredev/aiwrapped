@@ -1,26 +1,128 @@
 import { dayLabel, hourLabel } from "../clock.js";
 import { comma, compact, money } from "../format.js";
-import type { Wrapped } from "../stats.js";
+import { freshRoasts } from "../persona.js";
+import { isGenericFolder, type Wrapped } from "../stats.js";
 import { TOOL_LABEL, type ToolKind } from "../types.js";
 import { fit, measure, wrap, type FontKey } from "./fonts.js";
-import { CW, H, M, W, circle, doc, esc, lines, rect, seeded, text } from "./svg.js";
+import type { Emoji } from "./emoji.js";
+import { CW, Defs, H, M, W, circle, doc, esc, kin, line, lines, path, rect, seeded, text, type Seg } from "./svg.js";
 
 export interface Card { slug: string; title: string; svg: string }
 
-export const PALETTE = { paper: "#E8DEC6", ink: "#151412", signal: "#FF4D17" } as const;
-const P = PALETTE.paper;
-const I = PALETTE.ink;
-const S = PALETTE.signal;
+/**
+ * One flat surface: no gradients, glows or blurs. `ink3` is the faintest text and keeps 4.5:1 or better
+ * on `bg`. `faint` and `mid` are for marks, never text: tracks, idle dots, inactive spokes. `ranked`
+ * fills bars after the first, which always takes `accent`.
+ */
+interface Tone {
+  bg: string;
+  ink: string;
+  ink2: string;
+  ink3: string;
+  accent: string;
+  faint: string;
+  mid: string;
+  ranked: readonly string[];
+}
 
-type Sheet = "paper" | "ink" | "signal";
-const BG: Record<Sheet, string> = { paper: P, ink: I, signal: S };
-const FG: Record<Sheet, string> = { paper: I, ink: P, signal: I };
-const ACCENT: Record<Sheet, string> = { paper: S, ink: S, signal: P };
+type ToneKey = "dark" | "light" | "cobalt";
+
+const TONES: Record<ToneKey, Tone> = {
+  dark: { bg: "#0A0A0B", ink: "#F5F5F7", ink2: "#9A9AA6", ink3: "#8E8E9B", accent: "#4C82FF", faint: "#1A1A1F", mid: "#686876", ranked: ["#848492", "#767684", "#6B6B79", "#636371", "#5E5E6C"] },
+  light: { bg: "#FFFFFF", ink: "#0A0A0B", ink2: "#5A5A66", ink3: "#6A6A76", accent: "#1B4DFF", faint: "#EDEDF1", mid: "#80808D", ranked: ["#52525E", "#62626E", "#6E6E7A", "#787885", "#80808D"] },
+  cobalt: { bg: "#1B4DFF", ink: "#FFFFFF", ink2: "#E3E9FF", ink3: "#DAE2FF", accent: "#FFFFFF", faint: "#3A64FF", mid: "#6B8CFF", ranked: ["#9DB3FF"] },
+};
+
+export const PALETTE = { dark: TONES.dark, light: TONES.light, cobalt: TONES.cobalt } as const;
+
+interface Ctx { w: Wrapped; d: Defs; t: Tone }
+
+// ---------- type scale ----------
+// Inter Display SemiBold for numerals and headlines, Inter Display Medium for lines at 40px and up,
+// Inter Medium for captions below that. Five steps, nothing in between.
+
+/** Captions, legends, the footer. Inter Medium. */
+const CAPTION = 28;
+/** Quiet labels, secondary lines, list rows. Inter Display Medium. */
+const LINE = 40;
+/** A sentence that carries the card's point. */
+const LEAD = 56;
+/** The word under a hero numeral. */
+const SUB = 72;
+/** Headlines that are words, not numbers. */
+const HEADLINE = 104;
+
+/** Tracking for display numerals and the biggest words. */
+const HERO = -0.03;
+/** Tracking for headlines and display lines. */
+const HEAD = -0.025;
+
+const TOP_Y = 140;
+const footY = (h: number): number => h - 112;
+/** Baseline of a card's quiet label, the first line when there is one. */
+const LABEL_Y = 260;
+
+// ---------- copy helpers ----------
 
 const big = (n: number): string => (n >= 1e6 ? compact(n) : comma(n));
-const upper = (s: string) => s.toUpperCase();
+const plural = (n: number, one: string, many: string): string => comma(n) + " " + (n === 1 ? one : many);
+const hour = (h: number): string => hourLabel(h).replace(/(am|pm)$/, " $1");
+const percent = (share: number): string => Math.max(share > 0 ? 1 : 0, Math.round(share * 100)) + "%";
 
-interface Frame { sheet: Sheet; body: string }
+const BRAND = new Map<string, string>([["chatgpt", "ChatGPT"], ["gpt", "GPT"], ["ai", "AI"], ["api", "API"]]);
+
+/** Product names keep their capitals: "claude opus 5.5" -> "Claude Opus 5.5", "gpt-6.1-sol" -> "GPT-6.1-sol". */
+const nameCase = (s: string): string =>
+  s.split(" ").map((word) => word.replace(/^[a-z]+/, (head) => BRAND.get(head) ?? (head.length >= 2 ? head.charAt(0).toUpperCase() + head.slice(1) : head))).join(" ");
+
+/** Curly quotes and apostrophes; the copy stays lowercase. */
+const typo = (s: string): string => s.replace(/"([^"]*)"/g, "“$1”").replace(/'/g, "’");
+
+function clip(s: string, font: FontKey, size: number, max: number): string {
+  if (measure(s, font, size) <= max) return s;
+  let out = s;
+  while (out.length > 1 && measure(out + "…", font, size) > max) out = out.slice(0, -1);
+  return out.replace(/[-_. ]+$/, "") + "…";
+}
+
+/** Wrap to the same number of lines at the narrowest width that keeps that count, so no line ends with an orphan. */
+function balance(s: string, font: FontKey, size: number, maxWidth: number, tracking = 0): string[] {
+  const base = wrap(s, font, size, maxWidth, tracking);
+  if (base.length < 2) return base;
+  let lo = maxWidth * 0.4;
+  let hi = maxWidth;
+  let best = base;
+  for (let k = 0; k < 14; k++) {
+    const mid = (lo + hi) / 2;
+    const ls = wrap(s, font, size, mid, tracking);
+    if (ls.length === base.length) {
+      best = ls;
+      hi = mid;
+    } else lo = mid;
+  }
+  return best;
+}
+
+/** Balanced wrap for text whose runs carry different fills; each word keeps the fill of its run. */
+function balanceSegs(segs: readonly Seg[], font: FontKey, size: number, maxWidth: number, tracking = 0): Seg[][] {
+  const words: { word: string; fill: string | undefined }[] = [];
+  for (const seg of segs) for (const word of seg.text.split(/\s+/).filter(Boolean)) words.push({ word, fill: seg.fill });
+  const plain = balance(words.map((x) => x.word).join(" "), font, size, maxWidth, tracking);
+  let k = 0;
+  return plain.map((l) => {
+    const out: Seg[] = [];
+    for (const word of l.split(" ")) {
+      const fill = words[k]?.fill;
+      k++;
+      const last = out[out.length - 1];
+      if (last && last.fill === fill) last.text += " " + word;
+      else out.push({ text: (out.length > 0 ? " " : "") + word, fill });
+    }
+    return out;
+  });
+}
+
+// ---------- window ----------
 
 export function serial(w: Wrapped): string {
   let h = 0x811c9dc5;
@@ -31,565 +133,852 @@ export function serial(w: Wrapped): string {
   return "AW" + String(w.year).slice(2) + "-" + h.toString(16).toUpperCase().padStart(8, "0").slice(0, 6);
 }
 
-const hline = (y: number, color: string, op = 1, x1 = M, x2 = W - M) => rect(x1, y - 1, x2 - x1, 2, color, 'fill-opacity="' + op + '"');
-
-function frame(w: Wrapped, f: Frame, index: number, total: number): string {
-  const fg = FG[f.sheet];
-  const ticks: string[] = [];
-  for (let y = 200; y <= 1720; y += 40) ticks.push(rect(W - 36 - ((y - 200) % 200 === 0 ? 22 : 10), y, (y - 200) % 200 === 0 ? 22 : 10, 2, fg, 'fill-opacity="0.45"'));
-  const owner = w.name ? w.name.toLowerCase() : "you";
-  const chrome = [
-    rect(36, 36, W - 72, H - 72, "none", 'stroke="' + fg + '" stroke-opacity="0.85" stroke-width="3"'),
-    text("AI WRAPPED / " + w.year, { y: 112, size: 28, font: "monoBold", fill: fg, tracking: 0.08 }),
-    text("SHEET " + String(index + 1).padStart(2, "0") + "/" + String(total).padStart(2, "0"), { x: W - M, y: 112, size: 28, font: "mono", fill: fg, anchor: "end", tracking: 0.08 }),
-    hline(140, fg, 0.85),
-    ticks.join(""),
-    '<text transform="translate(66 ' + (H / 2) + ') rotate(-90)" text-anchor="middle" font-family="JetBrains Mono" font-weight="500" font-size="20" letter-spacing="3" fill="' + fg + '" fill-opacity="0.6">' + esc(serial(w) + " · ISSUED TO " + upper(owner) + " · " + w.timeZone.toUpperCase()) + "</text>",
-    hline(1782, fg, 0.85),
-    text("$ npx aiwrapped", { y: 1836, size: 28, font: "monoBold", fill: fg }),
-    text("made locally. 0 bytes uploaded.", { x: W - M, y: 1836, size: 28, font: "mono", fill: fg, anchor: "end", opacity: 0.75 }),
-  ].join("");
-  return doc(BG[f.sheet], f.body + chrome);
-}
-
-const title = (s: string, sheet: Sheet, y = 300, size = 104) => text(s, { y, size, font: "serif", fill: FG[sheet] });
-
-const HOLLERITH: Record<string, number[]> = { "-": [11], "/": [0, 1], ".": [12, 3, 8], $: [11, 3, 8], ":": [2, 8], "'": [5, 8] };
-for (let d = 0; d <= 9; d++) HOLLERITH[String(d)] = [d];
-"ABCDEFGHI".split("").forEach((c, i) => (HOLLERITH[c] = [12, i + 1]));
-"JKLMNOPQR".split("").forEach((c, i) => (HOLLERITH[c] = [11, i + 1]));
-"STUVWXYZ".split("").forEach((c, i) => (HOLLERITH[c] = [0, i + 2]));
-const ROWS = [12, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-
-function punchCard(x: number, y: number, w: number, h: number, message: string, card: string, hole: string, print: string): string {
-  const cut = 36;
-  const cols = 40;
-  const chars = upper(message).slice(0, cols).padEnd(cols, " ").split("");
-  const pitchX = (w - 40) / cols;
-  const top = 78;
-  const pitchY = (h - top - 26) / ROWS.length;
-  const out = ['<path d="M' + (x + cut) + " " + y + " H" + (x + w) + " V" + (y + h) + " H" + x + " V" + (y + cut) + ' Z" fill="' + card + '"/>'];
-  chars.forEach((ch, c) => {
-    const cx = x + 20 + c * pitchX + pitchX / 2;
-    if (ch !== " ") out.push(text(ch, { x: cx, y: y + 46, size: 22, font: "monoBold", fill: print, anchor: "middle" }));
-    const punched = HOLLERITH[ch] ?? [];
-    ROWS.forEach((row, r) => {
-      const cy = y + top + r * pitchY + pitchY / 2;
-      if (punched.includes(row)) out.push(rect(cx - 6, cy - 15, 12, 30, hole, 'rx="2"'));
-      else if (row <= 9) out.push(text(String(row), { x: cx, y: cy + 7, size: 17, font: "mono", fill: print, anchor: "middle", opacity: 0.5 }));
-    });
-  });
-  return out.join("");
-}
-
-function coverLine(w: Wrapped): string {
-  const head = w.toolCount + (w.toolCount === 1 ? " TOOL" : " TOOLS") + " · " + w.accountCount + (w.accountCount === 1 ? " ACCOUNT" : " ACCOUNTS");
-  const names = [...new Set(w.sources.map((s) => upper(s.label.replace(/ #\d+$/, ""))))].join(", ");
-  const full = head + " · " + names;
-  return fit(full, "mono", CW, 28, 0.04) >= 22 ? full : head;
-}
-
-function cover(w: Wrapped): Frame {
-  const year = String(w.year);
-  const msg = "AI WRAPPED " + w.year + (w.name ? " " + w.name : "") + " DAYS " + w.activeDays;
-  return {
-    sheet: "ink",
-    body: [
-      text(year, { y: 640, size: fit(year, "display", CW, 620, -0.01), font: "display", fill: P, tracking: -0.01 }),
-      text(logWindow(w).partial ? comma(w.activeDays) + (w.activeDays === 1 ? " day" : " days") + " with ai," : "your year with ai,", { y: 790, size: 112, font: "serif", fill: S }),
-      text("punched in.", { y: 900, size: 112, font: "serif", fill: S }),
-      text(windowNote(w) || coverLine(w), { y: 990, size: Math.min(28, fit(coverLine(w), "mono", CW, 28, 0.04)), font: "mono", fill: P, opacity: 0.8, tracking: 0.04 }),
-      punchCard(M, 1080, CW, 620, msg, P, I, I),
-    ].join(""),
-  };
-}
-
-function receipts(w: Wrapped): Frame {
-  const rows: [string, string][] = [["DAYS WITH AI", comma(w.activeDays)]];
-  rows.push(w.tokens.total > 0 ? [w.tokens.cacheRead > w.tokens.total / 2 ? "TOKENS, MOSTLY CACHE READS" : "TOKENS", compact(w.tokens.total)] : ["PROMPTS", big(w.prompts)]);
-  rows.push(w.cost > 0 ? ["AT API PRICES, THAT WOULD COST", money(w.cost)] : ["WORDS READ BACK TO YOU", compact(w.wordsRead)]);
-  const body = rows.map(([label, value], i) => {
-    const y = 420 + i * 450;
-    return [
-      text(String(i + 1).padStart(2, "0") + "  " + label, { y, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
-      text(value, { y: y + 345, size: fit(value, "display", CW, 320, -0.01), font: "display", fill: I, tracking: -0.01 }),
-      i < 2 ? hline(y + 390, I, 0.85) : w.cost > 0 ? text("ESTIMATE FROM LOCAL LOGS. NOT A BILL.", { y: y + 410, size: 32, font: "monoBold", fill: I, tracking: 0.02 }) : "",
-    ].join("");
-  });
-  return { sheet: "signal", body: title("the receipts.", "signal") + (windowNote(w) ? text(windowNote(w), { y: 352, size: 26, font: "monoBold", fill: I, tracking: 0.04 }) : "") + body.join("") };
-}
-
 export function logWindow(w: Wrapped): { from: number; partial: boolean; marks: boolean } {
   const from = w.activeIndexes.length > 0 ? w.firstIndex : 0;
   const partial = from > 7;
   return { from, partial, marks: partial && new Date(Date.UTC(w.year, 0, 1 + from)).getUTCDate() > 1 };
 }
 
+/** Plain-text period label used in share.txt. */
 export function periodLabel(w: Wrapped): string {
   const { partial } = logWindow(w);
   const who = w.name ? w.name.toLowerCase() + "'s" : "my";
   return partial ? who + " ai logs, " + dayLabel(w.year, w.firstIndex) + " to " + dayLabel(w.year, w.lastIndex) : who + " " + w.year + " with ai";
 }
 
-function windowNote(w: Wrapped): string {
-  return logWindow(w).partial ? upper(dayLabel(w.year, w.firstIndex) + " to " + dayLabel(w.year, w.lastIndex)) + " · LOCAL LOGS ONLY" : "";
+const windowText = (w: Wrapped): string => (logWindow(w).partial ? dayLabel(w.year, w.firstIndex) + " to " + dayLabel(w.year, w.lastIndex) : String(w.year));
+
+// ---------- frame ----------
+
+/** The card's one quiet label: Inter Display Medium in the secondary ink. */
+const label = (c: Ctx, s: string, y = LABEL_Y): string => text(s, { y, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade") });
+
+const caption = (c: Ctx, s: string, o: { x?: number; y: number; anchor?: "start" | "middle" | "end"; d?: number }): string =>
+  text(s, { x: o.x, y: o.y, size: CAPTION, font: "medium", fill: c.t.ink3, anchor: o.anchor, kin: o.d !== undefined ? kin("fade", o.d) : undefined });
+
+/** A card is one statement on a flat color, with only the command at the bottom edge. */
+function compose(w: Wrapped, tone: ToneKey, make: (c: Ctx) => string, h = H, command = "npx aiwrapped"): string {
+  const c: Ctx = { w, d: new Defs(), t: TONES[tone] };
+  const body = make(c) + caption(c, command, { y: footY(h) });
+  return doc(c.t.bg, body, h, c.d.toString());
 }
 
-function monthGrid(w: Wrapped, x0: number, y0: number, width: number, pitchY: number, holeH: number, labels: boolean, today: number): string {
+// ---------- marks ----------
+
+/** A rounded horizontal bar on a faint track; the fill glides out from the left. */
+function bar(c: Ctx, x: number, y: number, width: number, share: number, fill: string, d: number, height = 8): string {
+  const r = height / 2;
+  const fillW = Math.max(height, width * Math.min(1, Math.max(0, share)));
+  return rect(x, y, width, height, c.t.faint, `rx="${r}"`) + rect(x, y, fillW, height, fill, `rx="${r}" ${kin("grow-x", d)}`);
+}
+
+/** One bar split into ranked segments with small gaps; the outer ends are rounded. */
+function segments(c: Ctx, x: number, y: number, width: number, height: number, shares: number[], colors: readonly string[], d: number): string {
+  const clipUrl = c.d.clip(x, y, width, height, height / 2);
+  const gap = 4;
+  const total = shares.reduce((a, b) => a + b, 0) || 1;
+  const minW = 8;
+  let cx = x;
+  const parts = shares.map((s, i) => {
+    const last = i === shares.length - 1;
+    const segW = last ? x + width - cx : Math.max(minW, (width * s) / total);
+    const out = rect(cx, y, Math.max(0, segW - (last ? 0 : gap)), height, colors[Math.min(i, colors.length - 1)] ?? c.t.mid);
+    cx += segW;
+    return out;
+  });
+  return `<g clip-path="${clipUrl}"><g ${kin("grow-x", d)}>${parts.join("")}</g></g>`;
+}
+
+const rankFill = (c: Ctx, i: number): string => (i === 0 ? c.t.accent : (c.t.ranked[Math.min(i - 1, c.t.ranked.length - 1)] ?? c.t.mid));
+
+/** Prompt counts for the chart, one value per day or per week, picked once from the slice shown. */
+export interface PromptSeries { interval: "day" | "week"; values: number[] }
+
+/** The most bars the chart draws one per day; longer slices are summed into weeks. */
+const MAX_DAILY_BARS = 120;
+
+export function promptSeries(w: Wrapped): PromptSeries {
+  const { from, partial } = logWindow(w);
+  const end = Math.max(from, w.lastIndex);
+  const daily = w.days.slice(partial ? from : 0, end + 1);
+  if (daily.length <= MAX_DAILY_BARS) return { interval: "day", values: daily };
+  const weeks: number[] = [];
+  for (let i = 0; i < daily.length; i += 7) weeks.push(daily.slice(i, i + 7).reduce((a, b) => a + b, 0));
+  return { interval: "week", values: weeks };
+}
+
+/** Thin rounded bars, one per value; the busiest quarter in the accent, an empty slot as a faint dot. Bars rise left to right. */
+function pulse(c: Ctx, series: PromptSeries, x: number, top: number, width: number, height: number, d: number, spread: number): string {
+  const { values } = series;
+  if (values.length === 0) return "";
+  const max = Math.max(1, ...values);
+  const pitch = width / values.length;
+  const bw = Math.max(2, Math.min(6, pitch * 0.55));
+  const ranked = values.filter((v) => v > 0).sort((a, b) => b - a);
+  const hot = ranked[Math.max(0, Math.ceil(ranked.length / 4) - 1)] ?? Infinity;
+  const bottom = top + height;
+  const marks = values
+    .map((v, i) => {
+      const cx = x + i * pitch + pitch / 2;
+      const at = d + (i / values.length) * spread;
+      if (v <= 0) return circle(cx, bottom - bw / 2, bw / 2, c.t.faint, kin("fade", at));
+      const bh = Math.max(bw, (v / max) * height);
+      return rect(cx - bw / 2, bottom - bh, bw, bh, v >= hot ? c.t.accent : c.t.mid, `rx="${(bw / 2).toFixed(1)}" ${kin("grow-y", at)}`);
+    })
+    .join("");
+  return `<g data-interval="${series.interval}">${marks}</g>`;
+}
+
+/** The largest size for a display name: one line, or up to two wrapped lines. */
+function displayName(name: string, maxSize: number, minSize: number): { size: number; nameLines: string[] } {
+  const single = fit(name, "semibold", CW, maxSize, HERO);
+  if (single >= maxSize * 0.72 || !name.includes(" ")) return { size: Math.max(minSize, single), nameLines: [single >= minSize ? name : clip(name, "semibold", minSize, CW)] };
+  for (let size = maxSize; size > single * 1.15; size -= 4) {
+    const ls = wrap(name, "semibold", size, CW, HERO);
+    if (ls.length <= 2 && ls.every((l) => measure(l, "semibold", size, HERO) <= CW)) return { size, nameLines: ls };
+  }
+  return { size: Math.max(minSize, single), nameLines: [single >= minSize ? name : clip(name, "semibold", minSize, CW)] };
+}
+
+/** Cap height of Inter Display as a share of the font size. */
+const CAP = 0.727;
+
+// ---------- story cards ----------
+
+function cover(c: Ctx): string {
+  const w = c.w;
+  const cx = W / 2;
+  const year = String(w.year);
+  const size = fit(year, "semibold", CW, 420, HERO);
+  const sub: Seg[] = [{ text: plural(w.activeDays, "day", "days"), fill: c.t.accent }, { text: " with ai" }];
+  const subSize = Math.min(SUB, fit(sub.map((s) => s.text).join(""), "medium", CW, SUB, HEAD));
+  const partial = logWindow(w).partial;
+  // Year, line and dates as one block, centered a touch above the middle of the card.
+  const tail = partial ? 230 : 150;
+  const yearY = Math.round(920 - (size * CAP + tail) / 2 + size * CAP);
+  return [
+    text(year, { x: cx, y: yearY, size, font: "semibold", fill: c.t.ink, anchor: "middle", tracking: HERO, kin: kin("rise") }),
+    text(sub, { x: cx, y: yearY + 150, size: subSize, font: "medium", fill: c.t.ink, anchor: "middle", tracking: HEAD, kin: kin("rise", 500) }),
+    partial ? text(windowText(w), { x: cx, y: yearY + 230, size: LINE, font: "medium", fill: c.t.ink3, anchor: "middle", kin: kin("fade", 1000) }) : "",
+  ].join("");
+}
+
+/** Three totals as big numbers, each with its word and, where it helps, one quiet footnote. */
+function receipts(c: Ctx): string {
+  const w = c.w;
+  type Row = { value: string; note: string; hot: boolean; fine: string };
+  const rows: Row[] = [];
+  if (w.sessions > 0) rows.push({ value: comma(w.sessions), note: w.sessions === 1 ? "session" : "sessions", hot: false, fine: "" });
+  else rows.push({ value: comma(w.activeDays), note: w.activeDays === 1 ? "day" : "days", hot: false, fine: "" });
+  if (w.tokens.total > 0) {
+    const t = w.tokens;
+    const top = [
+      { n: t.cacheRead, label: "cache reads" },
+      { n: t.input, label: "fresh input" },
+      { n: t.cacheWrite, label: "cache writes" },
+      { n: t.output, label: "output" },
+    ].sort((a, b) => b.n - a.n)[0];
+    rows.push({ value: compact(t.total), note: "tokens", hot: false, fine: top && top.n > 0 ? percent(top.n / t.total) + " " + top.label : "" });
+  } else rows.push({ value: big(w.prompts), note: w.prompts === 1 ? "prompt" : "prompts", hot: false, fine: "" });
+  if (w.cost > 0) rows.push({ value: money(w.cost), note: "at api prices", hot: true, fine: "estimate, not a bill" });
+  else rows.push({ value: compact(w.wordsRead), note: "words read", hot: false, fine: "" });
+  const size = Math.min(...rows.map((r) => fit(r.value, "semibold", CW, 220, HERO)));
+  const pitch = 470;
+  const blockH = (rows.length - 1) * pitch + size * CAP + 140;
+  const top = Math.round((H - 120 - blockH) / 2);
+  return rows
+    .map((r, i) => {
+      const y = top + i * pitch + size * CAP;
+      const d = i * 650;
+      return [
+        text(r.value, { y, size, font: "semibold", fill: r.hot ? c.t.accent : c.t.ink, tracking: HERO, kin: kin("rise", d, true) }),
+        text(r.note, { y: y + 80, size: LEAD, font: "medium", fill: c.t.ink2, tracking: HEAD, kin: kin("fade", d + 250) }),
+        r.fine ? caption(c, r.fine, { y: y + 140, d: d + 450 }) : "",
+      ].join("");
+    })
+    .join("");
+}
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/** Month blocks of dots. Dots cascade in by date over `spread` ms, starting at `d`. */
+function calendar(c: Ctx, x0: number, y0: number, width: number, height: number, today: number, d: number, spread: number): string {
+  const w = c.w;
   const active = new Set(w.activeIndexes);
   const { from, partial } = logWindow(w);
-  const lab = labels ? 92 : 0;
-  const pitchX = (width - lab) / 31;
   const ranked = w.days.map((n, i) => [n, i] as const).filter(([n]) => n > 0).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   const hot = new Set(ranked.slice(0, Math.ceil(ranked.length / 4)).map(([, i]) => i));
-  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-  const out: string[] = [];
   const first = partial ? new Date(Date.UTC(w.year, 0, 1 + from)).getUTCMonth() : 0;
-  const k = Math.min(2.2, 12 / (12 - first));
-  for (let m = first; m < 12; m++) {
-    const cy = y0 + (m - first) * pitchY * k;
-    if (labels) out.push(text(months[m]!, { x: x0, y: cy + 10, size: 26, font: "monoBold", fill: I }));
+  const count = 12 - first;
+  const cols = count <= 2 ? count : count <= 4 ? 2 : count <= 9 ? 3 : 4;
+  const rows = Math.ceil(count / cols);
+  const gapX = 56;
+  const gapY = 40;
+  const head = 48;
+  const cellW = (width - gapX * (cols - 1)) / cols;
+  const pitch = Math.min(cellW / 7, (height - gapY * (rows - 1) - rows * head) / rows / 6);
+  const r = Math.min(13, pitch * 0.22);
+  const startIdx = Math.round((Date.UTC(w.year, first, 1) - Date.UTC(w.year, 0, 1)) / 86_400_000);
+  const span = Math.max(1, Math.round((Date.UTC(w.year + 1, 0, 1) - Date.UTC(w.year, first, 1)) / 86_400_000));
+  const out: string[] = [];
+  for (let k = 0; k < count; k++) {
+    const m = first + k;
+    const bx = x0 + (k % cols) * (cellW + gapX);
+    const by = y0 + Math.floor(k / cols) * (head + pitch * 6 + gapY);
+    const name = MONTHS[m] ?? "";
+    out.push(text(cellW < 300 ? name.slice(0, 3) : name, { x: bx, y: by + 26, size: CAPTION, font: "medium", fill: c.t.ink3, kin: kin("fade", d) }));
+    const startDow = (new Date(Date.UTC(w.year, m, 1)).getUTCDay() + 6) % 7;
     const len = new Date(Date.UTC(w.year, m + 1, 0)).getUTCDate();
-    for (let d = 1; d <= len; d++) {
-      const idx = Math.round((Date.UTC(w.year, m, d) - Date.UTC(w.year, 0, 1)) / 86_400_000);
-      const cx = x0 + lab + (d - 1) * pitchX + pitchX / 2;
-      const n = w.days[idx] ?? 0;
-      if (active.has(idx)) out.push(rect(cx - pitchX * 0.3, cy - (holeH * Math.min(k, 1.3)) / 2, pitchX * 0.6, holeH * Math.min(k, 1.3), hot.has(idx) && n > 0 ? S : I, 'rx="3"'));
-      else if (partial && idx < from) out.push('<line x1="' + (cx - pitchX * 0.28).toFixed(1) + '" y1="' + (cy + holeH * 0.32).toFixed(1) + '" x2="' + (cx + pitchX * 0.28).toFixed(1) + '" y2="' + (cy - holeH * 0.32).toFixed(1) + '" stroke="' + I + '" stroke-opacity="0.22" stroke-width="2"/>');
-      else if (idx > today) out.push(labels ? rect(cx - 6, cy - 6, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"') : rect(cx - 4, cy - 4, 8, 8, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'));
-      else out.push(circle(cx, cy, labels ? 5 : 3, I, 'fill-opacity="0.55"'));
+    for (let day = 1; day <= len; day++) {
+      const slot = startDow + day - 1;
+      const cx = bx + r + (slot % 7) * pitch;
+      const cy = by + head + Math.floor(slot / 7) * pitch + pitch / 2;
+      const idx = Math.round((Date.UTC(w.year, m, day) - Date.UTC(w.year, 0, 1)) / 86_400_000);
+      const motion = kin("dot", d + ((idx - startIdx) / span) * spread);
+      const peak = hot.has(idx) && (w.days[idx] ?? 0) > 0;
+      if (active.has(idx)) out.push(circle(cx, cy, peak ? r * 1.18 : r, peak ? c.t.accent : c.t.ink2, motion));
+      else if (partial && idx < from) out.push(circle(cx, cy, r * 0.45, "none", `stroke="${c.t.mid}" stroke-width="1.5" ${motion}`));
+      else if (idx > today) out.push(circle(cx, cy, r * 0.78, "none", `stroke="${c.t.mid}" stroke-width="1.5" stroke-dasharray="3 3" ${motion}`));
+      else out.push(circle(cx, cy, r * 0.42, c.t.mid, motion));
     }
   }
   return out.join("");
 }
 
-function punched(w: Wrapped, today: number): Frame {
+const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const WEEKDAY_NAMES = ["mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays"];
+
+function punched(c: Ctx, today: number): string {
+  const w = c.w;
+  const win = logWindow(w);
   const value = comma(w.activeDays);
-  return {
-    sheet: "paper",
-    body: [
-      title(logWindow(w).partial ? "your logged days." : "your year, punched.", "paper"),
-      windowNote(w) ? text(windowNote(w), { y: 354, size: 26, font: "monoBold", fill: S, tracking: 0.04 }) : "",
-      text(value, { y: 610, size: fit(value, "display", CW * 0.45, 260), font: "display", fill: I }),
-      text("DAYS WITH AI", { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 520, size: 30, font: "monoBold", fill: I, tracking: 0.06 }),
-      text("LONGEST STREAK " + w.longestStreak.days, { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 570, size: 30, font: "mono", fill: I, tracking: 0.06 }),
-      text("BIGGEST DAY " + upper(dayLabel(w.year, w.busiestDay.index)), { x: M + Math.min(CW * 0.45, measure(value, "display", fit(value, "display", CW * 0.45, 260))) + 30, y: 610, size: 30, font: "mono", fill: I, tracking: 0.06 }),
-      hline(670, I, 0.85),
-      monthGrid(w, M, 750, CW, 80, 50, true, today),
-      hline(1680, I, 0.85),
-      rect(M, 1696, 14, 32, I, 'rx="2"'),
-      text("ACTIVE", { x: M + 28, y: 1724, size: 30, font: "mono", fill: I }),
-      rect(M + 190, 1696, 14, 32, S, 'rx="2"'),
-      text("BUSIEST QUARTER OF PROMPT DAYS", { x: M + 218, y: 1724, size: 30, font: "mono", fill: I }),
-      circle(M + 7, 1753, 5, I, 'fill-opacity="0.55"'),
-      text("NO ACTIVITY", { x: M + 28, y: 1764, size: 30, font: "mono", fill: I }),
-      rect(M + 290, 1747, 12, 12, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="2"'),
-      text("NOT YET", { x: M + 316, y: 1764, size: 30, font: "mono", fill: I }),
-      logWindow(w).marks ? '<line x1="' + (M + 486) + '" y1="1766" x2="' + (M + 500) + '" y2="1740" stroke="' + I + '" stroke-opacity="0.5" stroke-width="3"/>' + text("BEFORE YOUR LOGS", { x: M + 514, y: 1764, size: 30, font: "mono", fill: I }) : "",
-    ].join(""),
-  };
+  const size = fit(value, "semibold", CW * 0.45, 240, HERO);
+  const valueY = 240 + size * CAP;
+  const sx = M + measure(value, "semibold", size, HERO) + 32;
+  const peakY = valueY + 180;
+  const peak: Seg[] = [
+    { text: "peak day " },
+    { text: dayLabel(w.year, w.busiestDay.index), fill: c.t.accent },
+    { text: " · " },
+    { text: comma(w.busiestDay.count), fill: c.t.accent },
+    { text: w.busiestDay.count === 1 ? " prompt" : " prompts" },
+  ];
+  const peakSize = Math.min(LEAD, fit(peak.map((p) => p.text).join(""), "medium", CW, LEAD, HEAD));
+  // Mon to Sun: shown only when there are user prompts; the busiest weekday stands tall in the accent.
+  const hasWeekdays = w.weekdays.some((n) => n > 0);
+  const busiest = w.weekdays.reduce((best, n, i) => (n > (w.weekdays[best] ?? 0) ? i : best), 0);
+  const maxDay = Math.max(1, ...w.weekdays);
+  const headY = peakY + 100;
+  const chartTop = headY + 70;
+  const chartH = 140;
+  const chartBottom = chartTop + chartH;
+  const pitch = CW / 7;
+  const bw = Math.min(72, pitch * 0.56);
+  const week = hasWeekdays
+    ? w.weekdays.map((n, i) => {
+        const hot = i === busiest && n > 0;
+        const h = Math.max(bw / 4, (n / maxDay) * chartH);
+        const x = M + i * pitch + (pitch - bw) / 2;
+        const d = 700 + i * 90;
+        return [
+          rect(x, chartBottom - h, bw, h, hot ? c.t.accent : c.t.mid, `rx="8" ${kin("grow-y", d)}`),
+          text(WEEKDAYS[i] ?? "", { x: x + bw / 2, y: chartBottom + 44, size: CAPTION, font: "medium", fill: hot ? c.t.ink : c.t.ink3, anchor: "middle", kin: kin("fade", d) }),
+          hot ? text(compact(n), { x: x + bw / 2, y: chartBottom - h - 16, size: CAPTION, font: "medium", fill: c.t.accent, anchor: "middle", kin: kin("fade", d + 250) }) : "",
+        ].join("");
+      })
+    : [];
+  const legendY = 1712;
+  const calTop = hasWeekdays ? chartBottom + 110 : valueY + 180;
+  const beforeLegend = win.marks
+    ? circle(M + 280, legendY - 9, 5, "none", `stroke="${c.t.mid}" stroke-width="1.5"`) + caption(c, "before logs", { x: M + 298, y: legendY, d: 2200 })
+    : "";
+  return [
+    text(value, { y: valueY, size, font: "semibold", fill: c.t.ink, tracking: HERO, kin: kin("rise", 0, true) }),
+    text(w.activeDays === 1 ? "day" : "days", { x: sx, y: valueY, size: SUB, font: "medium", fill: c.t.ink2, tracking: HEAD, kin: kin("fade", 300) }),
+    text(plural(w.longestStreak.days, "day", "day") + " streak", { y: valueY + 80, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 450) }),
+    win.partial ? text(windowText(w), { x: W - M, y: valueY + 80, size: LINE, font: "medium", fill: c.t.ink3, anchor: "end", kin: kin("fade", 450) }) : "",
+    w.busiestDay.count > 0 ? text(peak, { y: peakY, size: peakSize, font: "medium", fill: c.t.ink2, tracking: HEAD, kin: kin("rise", 550) }) : "",
+    hasWeekdays ? text([{ text: "busiest on " }, { text: WEEKDAY_NAMES[busiest] ?? "", fill: c.t.ink }], { y: headY, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 650) }) : "",
+    hasWeekdays ? `<g data-weekdays="">${week.join("")}</g>` : "",
+    calendar(c, M, calTop, CW, legendY - 80 - calTop, today, 1100, 1300),
+    circle(M + 9, legendY - 9, 9, c.t.ink2),
+    caption(c, "active", { x: M + 30, y: legendY, d: 2200 }),
+    circle(M + 150, legendY - 9, 10.6, c.t.accent),
+    caption(c, "peak", { x: M + 171, y: legendY, d: 2200 }),
+    beforeLegend,
+  ].join("");
 }
 
-function prompts(w: Wrapped): Frame {
+function prompts(c: Ctx): string {
+  const w = c.w;
   const value = big(w.prompts);
   const novels = w.wordsTyped / 90_000;
-  const r = seeded(w.wordsTyped + 11);
-  const books: string[] = [];
-  const unit = [90_000, 50_000, 20_000, 10_000, 5_000, 2_000, 1_000, 500, 100].find((u) => w.wordsTyped / u >= 12) ?? 100;
-  const count = Math.min(38, Math.max(1, Math.round(w.wordsTyped / unit)));
-  const widths = Array.from({ length: count }, () => 14 + Math.floor(r() * 12));
-  const heights = Array.from({ length: count }, () => 220 + Math.floor(r() * 140));
-  const scale = Math.min(1.6, (CW - 6 * (count - 1)) / widths.reduce((a, b) => a + b, 0));
-  const gap = count > 1 ? (CW - widths.reduce((a, b) => a + b * scale, 0)) / (count - 1) : 0;
-  let x = M;
-  widths.forEach((w0, i) => {
-    const bw = w0 * scale;
-    books.push(rect(x, 1700 - heights[i]!, bw, heights[i]!, i % 5 === 3 ? S : P, 'rx="2"'));
-    x += bw + gap;
-  });
-  const pasted = w.prompts > 0 && w.wordsTyped / w.prompts > 80;
-  const eq = [
-    "= " + comma(w.wordsTyped) + (pasted ? " WORDS SENT" : " WORDS TYPED"),
-    pasted ? "  (PASTES INCLUDED)" : "",
-    "= " + (novels >= 1 ? novels.toFixed(novels >= 10 ? 0 : 1) + " NOVELS" : Math.max(1, Math.round(novels * 100)) + "% OF A NOVEL"),
-    w.agentPrompts > 0 ? "+ " + big(w.agentPrompts) + " MORE SENT BY YOUR AGENTS" : "",
-  ].filter(Boolean);
-  return {
-    sheet: "ink",
-    body: [
-      title("you sent", "ink"),
-      text(value, { y: 760, size: fit(value, "display", CW, 470, -0.01), font: "display", fill: S, tracking: -0.01 }),
-      text("PROMPTS", { y: 850, size: 44, font: "monoBold", fill: P, tracking: 0.2 }),
-      lines(eq, { y: 1000, size: 38, font: "mono", fill: P, lineHeight: 62, tracking: 0.02 }),
-      books.join(""),
-      hline(1702, P, 0.85),
-      text("EACH SPINE = " + comma(unit) + " WORDS" + (count < Math.round(w.wordsTyped / unit) ? " · SHELF SHOWS " + count + " OF " + comma(Math.round(w.wordsTyped / unit)) : ""), { x: W - M, y: 1748, size: Math.min(30, fit("EACH SPINE = " + comma(unit) + " WORDS · SHELF SHOWS 38 OF 9,999", "mono", CW, 30)), font: "mono", fill: P, anchor: "end", opacity: 0.8 }),
-    ].join(""),
-  };
+  const size = fit(value, "semibold", CW, 300, HERO);
+  const valueY = 300 + size * CAP;
+  const series = promptSeries(w);
+  const book = novels >= 1 ? (novels >= 10 ? comma(novels) : novels.toFixed(1)) + (novels >= 1.05 ? " novels" : " novel") : Math.max(1, Math.round(novels * 100)) + "% of a novel";
+  const chartTop = valueY + 330;
+  return [
+    text(value, { y: valueY, size, font: "semibold", fill: c.t.accent, tracking: HERO, kin: kin("rise", 0, true) }),
+    text(w.prompts === 1 ? "prompt" : "prompts", { y: valueY + 110, size: SUB, font: "medium", fill: c.t.ink, tracking: HEAD, kin: kin("fade", 250) }),
+    text(compact(w.wordsTyped) + " words · " + book, { y: valueY + 200, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 450) }),
+    pulse(c, series, M, chartTop, CW, 1640 - chartTop, 400, 1100),
+    caption(c, series.interval === "week" ? "prompts per week" : "prompts per day", { y: 1712, d: 1400 }),
+  ].join("");
 }
 
-function dial(w: Wrapped): Frame {
+function dial(c: Ctx): string {
+  const w = c.w;
   const cx = W / 2;
-  const cy = 940;
+  const cy = 880;
+  const inner = 190;
+  const reach = 150;
   const max = Math.max(1, ...w.hours);
-  const out: string[] = [circle(cx, cy, 430, "none", 'stroke="' + I + '" stroke-width="3"'), circle(cx, cy, 110, "none", 'stroke="' + I + '" stroke-width="2" stroke-opacity="0.5"')];
-  for (let t = 0; t < 96; t++) {
-    const a = (t / 96) * Math.PI * 2 - Math.PI / 2;
-    const r0 = t % 4 === 0 ? 400 : 414;
-    out.push('<line x1="' + (cx + Math.cos(a) * r0).toFixed(1) + '" y1="' + (cy + Math.sin(a) * r0).toFixed(1) + '" x2="' + (cx + Math.cos(a) * 430).toFixed(1) + '" y2="' + (cy + Math.sin(a) * 430).toFixed(1) + '" stroke="' + I + '" stroke-width="' + (t % 4 === 0 ? 3 : 1.5) + '"/>');
-  }
+  const out: string[] = [];
   w.hours.forEach((n, h) => {
     const a = (h / 24) * Math.PI * 2 - Math.PI / 2;
-    const r1 = 140 + (n / max) * 200;
-    out.push('<line x1="' + (cx + Math.cos(a) * 140).toFixed(1) + '" y1="' + (cy + Math.sin(a) * 140).toFixed(1) + '" x2="' + (cx + Math.cos(a) * r1).toFixed(1) + '" y2="' + (cy + Math.sin(a) * r1).toFixed(1) + '" stroke="' + (h === w.peakHour ? S : I) + '" stroke-width="22" stroke-linecap="butt"/>');
-    out.push(text(String(h).padStart(2, "0"), { x: cx + Math.cos(a) * 372, y: cy + Math.sin(a) * 372 + 8, size: 22, font: "mono", fill: I, anchor: "middle", opacity: h % 6 === 0 ? 1 : 0.5 }));
+    const len = 26 + (n / max) * reach;
+    const x1 = cx + Math.cos(a) * inner;
+    const y1 = cy + Math.sin(a) * inner;
+    const peak = h === w.peakHour;
+    const motion = peak ? kin("pop", 1250) : kin("fade", 100 + h * 45);
+    out.push(line(x1, y1, cx + Math.cos(a) * (inner + len), cy + Math.sin(a) * (inner + len), peak ? c.t.accent : c.t.mid, `stroke-width="${peak ? 10 : 6}" stroke-linecap="round" ${motion}`));
   });
-  const peak = upper(hourLabel(w.peakHour));
-  const line = w.lateNightPct >= 10 ? w.lateNightPct + "% of your prompts came after midnight." : w.peakHour < 12 ? "a morning person. rare." : "most of it happened around " + hourLabel(w.peakHour) + ".";
-  return {
-    sheet: "paper",
-    body: [
-      title("your peak hour", "paper"),
-      out.join(""),
-      text(peak, { x: cx, y: cy + 36, size: fit(peak, "display", 190, 120), font: "display", fill: S, anchor: "middle" }),
-      lines(wrap(line, "serif", 76, CW), { y: 1520, size: 76, font: "serif", fill: I, lineHeight: 84 }),
-      text(w.weekendPct + "% ON WEEKENDS · " + (w.lateNightPct >= 10 ? "PEAK " + peak : w.lateNightPct + "% AFTER MIDNIGHT"), { y: 1720, size: 28, font: "mono", fill: I, tracking: 0.04 }),
-    ].join(""),
-  };
+  const marks: [number, string][] = [[0, "12 am"], [6, "6 am"], [12, "12 pm"], [18, "6 pm"]];
+  for (const [h, s] of marks) {
+    const a = (h / 24) * Math.PI * 2 - Math.PI / 2;
+    const r = inner + reach + 76;
+    out.push(caption(c, s, { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r + 9, anchor: "middle", d: 100 }));
+  }
+  const peak = hour(w.peakHour);
+  const punch: Seg[] =
+    w.lateNightPct >= 10
+      ? [{ text: w.lateNightPct + "%", fill: c.t.ink }, { text: " after midnight." }]
+      : w.peakHour < 12
+        ? [{ text: "a morning person.", fill: c.t.ink }]
+        : [{ text: "busiest around " }, { text: peak + ".", fill: c.t.ink }];
+  const punchLines = balanceSegs(punch, "medium", SUB, CW, HEAD);
+  return [
+    out.join(""),
+    text(peak, { x: cx, y: cy + 40, size: fit(peak, "semibold", inner * 1.5, 120, HEAD), font: "semibold", fill: c.t.ink, anchor: "middle", tracking: HEAD, kin: kin("pop", 1250) }),
+    lines(punchLines, { x: cx, y: 1520, size: SUB, font: "medium", fill: c.t.ink2, lineHeight: 86, anchor: "middle", tracking: HEAD, kin: kin("rise", 1700) }),
+  ].join("");
 }
 
-function meter(x: number, y: number, width: number, share: number, on: string, off: string): string {
-  const segs = 24;
-  const gap = 6;
-  const sw = (width - gap * (segs - 1)) / segs;
-  const lit = Math.max(1, Math.round(share * segs));
-  return Array.from({ length: segs }, (_, i) => rect(x + i * (sw + gap), y, sw, 38, i < lit ? on : off, i < lit ? "" : 'fill-opacity="0.16"')).join("");
+interface ToolRow { tool: ToolKind; share: number; installs: number; note: string }
+
+/** One row per tool. Several config dirs of one tool add up; a quiet note says how many installs or accounts fed it. */
+export function toolRows(w: Wrapped): ToolRow[] {
+  const by = new Map<ToolKind, { share: number; installs: number }>();
+  for (const s of w.sources) {
+    const cur = by.get(s.tool) ?? { share: 0, installs: 0 };
+    by.set(s.tool, { share: cur.share + s.share, installs: cur.installs + 1 });
+  }
+  return [...by.entries()]
+    .map(([tool, v]) => {
+      const keys = w.accountKeys.filter((k) => k.startsWith(tool + ":"));
+      const known = keys.filter((k) => !k.endsWith(":?")).length;
+      const unknown = keys.length > known;
+      const note = !unknown && known > 1 ? known + " accounts" : v.installs > 1 ? v.installs + " installs" : "";
+      return { tool, share: v.share, installs: v.installs, note };
+    })
+    .sort((a, b) => b.share - a.share || a.tool.localeCompare(b.tool));
 }
 
-function tools(w: Wrapped): Frame {
-  const head = w.toolCount + (w.toolCount === 1 ? " TOOL. " : " TOOLS. ") + w.accountCount + (w.accountCount === 1 ? " ACCOUNT." : " ACCOUNTS.");
-  const rows = w.sources.slice(0, 5).map((s, i) => {
-    const y = 680 + i * 200;
+/** "2 tools, 3 accounts" only when every account is known; copies without an identity can't be counted as accounts. */
+export function toolsHeadline(w: Wrapped): { lead: string; rest: string } {
+  const lead = plural(w.toolCount, "tool", "tools");
+  if (w.accountKeys.some((k) => k.endsWith(":?"))) return { lead, rest: w.sources.length > w.toolCount ? " · " + plural(w.sources.length, "source", "sources") : "" };
+  return { lead: lead + ",", rest: " " + plural(w.accountCount, "account", "accounts") };
+}
+
+/** The most robot slots the ratio draws; past that the last slot says how many more. */
+const ROBOT_SLOTS = 28;
+const ROBOTS_PER_ROW = 7;
+
+/** The lowest baseline the replies-per-prompt metric may take, well clear of the footer. */
+const RATIO_FLOOR = 1720;
+/** The closest the ratio figure may sit under the last tool bar. */
+const RATIO_MIN_LEAD = 64;
+const RATIO_GAP = 170;
+const RATIO_MIN_GAP = 96;
+const RATIO_STAT = 160;
+const RATIO_MIN_STAT = 96;
+const RATIO_UNIT = "replies per prompt";
+
+interface RatioGrid { over: boolean; robots: number; you: number; startX: number; pitch: number; size: number; rowsH: number; blockH: number; h: number }
+
+/**
+ * One person for you, an arrow, then one robot per reply, seven to a row, so the ratio reads as a picture.
+ * Past 28 the last slot turns into "+N". `blockH` covers whichever is taller, the person or the robot rows,
+ * and `h` adds the captions under it.
+ */
+function ratioGrid(ratio: number): RatioGrid {
+  const over = ratio > ROBOT_SLOTS;
+  const slots = over ? ROBOT_SLOTS : ratio;
+  const you = 112;
+  const startX = M + 240;
+  const pitch = (W - M - startX) / ROBOTS_PER_ROW;
+  const size = Math.round(pitch * 0.8);
+  const rowsH = (Math.ceil(slots / ROBOTS_PER_ROW) - 1) * pitch + size;
+  const blockH = Math.max(you, rowsH);
+  return { over, robots: over ? ROBOT_SLOTS - 1 : ratio, you, startX, pitch, size, rowsH, blockH, h: blockH + 56 };
+}
+
+function ratioFigure(c: Ctx, g: RatioGrid, ratio: number, y: number, d: number): { svg: string; h: number } {
+  const { over, robots, you, startX, pitch, size, rowsH, blockH, h } = g;
+  const mid = y + blockH / 2;
+  // Robot rows and the person both center on `mid`, so neither pokes above `y` or into the captions.
+  const robotsY = mid - rowsH / 2;
+  const ax = M + you + 34;
+  const arrow = `M${ax} ${mid}H${startX - 34}M${startX - 48} ${mid - 14}L${startX - 34} ${mid}L${startX - 48} ${mid + 14}`;
+  const out = [
+    c.d.emoji("person", M, mid - you / 2, you, kin("pop", d)),
+    path(arrow, c.t.mid, `stroke-width="3" stroke-linecap="round" stroke-linejoin="round" ${kin("fade", d + 200)}`),
+  ];
+  for (let i = 0; i < robots; i++) {
+    const x = startX + (i % ROBOTS_PER_ROW) * pitch + (pitch - size) / 2;
+    out.push(c.d.emoji("robot", x, robotsY + Math.floor(i / ROBOTS_PER_ROW) * pitch, size, kin("pop", d + 350 + i * 70)));
+  }
+  if (over) {
+    const last = ROBOT_SLOTS - 1;
+    const more = "+" + comma(ratio - robots);
+    const cx = startX + (last % ROBOTS_PER_ROW) * pitch + pitch / 2;
+    const fs = Math.min(LINE, fit(more, "semibold", pitch - 8, LINE));
+    out.push(text(more, { x: cx, y: robotsY + Math.floor(last / ROBOTS_PER_ROW) * pitch + size / 2 + fs * CAP / 2, size: fs, font: "semibold", fill: c.t.accent, anchor: "middle", kin: kin("fade", d + 350 + robots * 70) }));
+  }
+  const capY = y + blockH + 56;
+  out.push(caption(c, "you", { x: M + you / 2, y: capY, anchor: "middle", d: d + 200 }));
+  out.push(caption(c, "ai", { x: startX + (pitch - size) / 2, y: capY, d: d + 400 }));
+  return { svg: `<g data-ratio="${ratio}">${out.join("")}</g>`, h };
+}
+
+/**
+ * Places the ratio figure and its stat under the tool rows. With room to spare it keeps the roomy layout:
+ * a 170px gap, the full stat, and the block a little above center. Otherwise the block sits on the floor and
+ * the space left splits between the lead above the figure and the gap above the stat; the stat shrinks only
+ * when both are at their minimum.
+ */
+function ratioLayout(rowsEnd: number, figureH: number, statMax: number): { top: number; gap: number; size: number; y: number } {
+  const block = (gap: number, size: number): number => figureH + gap + size * CAP;
+  const roomy = block(RATIO_GAP, statMax);
+  const lead = Math.max(140, (1700 - rowsEnd - roomy) * 0.5);
+  if (rowsEnd + lead + roomy <= RATIO_FLOOR) return { top: rowsEnd + lead, gap: RATIO_GAP, size: statMax, y: rowsEnd + lead + roomy };
+  const free = RATIO_FLOOR - rowsEnd - figureH;
+  const size = Math.max(RATIO_MIN_STAT, Math.min(statMax, (free - RATIO_MIN_LEAD - RATIO_MIN_GAP) / CAP));
+  const slack = free - size * CAP;
+  const gap = Math.min(RATIO_GAP, Math.max(RATIO_MIN_GAP, slack * 0.55));
+  const top = RATIO_FLOOR - block(gap, size);
+  return { top, gap, size, y: RATIO_FLOOR };
+}
+
+function tools(c: Ctx): string {
+  const w = c.w;
+  const h = toolsHeadline(w);
+  const head: Seg[] = [{ text: h.lead }, ...(h.rest ? [{ text: h.rest, fill: c.t.ink2 }] : [])];
+  const headSize = fit(head.map((s) => s.text).join(""), "semibold", CW, HEADLINE, HEAD);
+  const shown = toolRows(w).slice(0, 5);
+  // Four or five rows pack tighter so the ratio block below still fits above the footer.
+  const { rowTop, pitch } = shown.length >= 5 ? { rowTop: 500, pitch: 116 } : shown.length === 4 ? { rowTop: 520, pitch: 136 } : { rowTop: 560, pitch: 180 };
+  const rows = shown.map((s, i) => {
+    const y = rowTop + i * pitch;
+    const d = 400 + i * 160;
+    const name = nameCase(TOOL_LABEL[s.tool]);
+    const nameW = measure(name, "medium", LINE);
     return [
-      text(upper(s.label), { y, size: 40, font: "monoBold", fill: P, tracking: 0.04 }),
-      text(Math.round(s.share * 100) + "%", { x: W - M, y: y + 4, size: 80, font: "display", fill: S, anchor: "end" }),
-      meter(M, y + 30, CW, s.share, S, P),
-      text(big(s.prompts) + " PROMPTS · " + big(s.replies) + " REPLIES", { y: y + 112, size: 26, font: "mono", fill: P, opacity: 0.7 }),
+      text(name, { y, size: LINE, font: "medium", fill: c.t.ink, kin: kin("fade", d) }),
+      s.note ? caption(c, s.note, { x: M + nameW + 20, y, d: d + 120 }) : "",
+      text(percent(s.share), { x: W - M, y, size: LINE, font: "semibold", fill: c.t.ink, anchor: "end", kin: kin("fade", d) }),
+      bar(c, M, y + 32, CW, s.share, rankFill(c, i), d + 100),
     ].join("");
   });
+  const rowsEnd = rowTop + (shown.length - 1) * pitch + 40;
   const ratio = w.prompts > 0 ? Math.round(w.replies / w.prompts) : 0;
-  const bottomY = 680 + Math.min(5, w.sources.length) * 200 + 60;
-  const extra = w.sources.length <= 3 && ratio >= 2
-    ? hline(bottomY, P, 0.4) + text(ratio + "×", { y: bottomY + 300, size: 300, font: "display", fill: S }) + lines(wrap("replies from your ai for every prompt you sent.", "serif", 64, CW - measure(ratio + "×", "display", 300) - 40), { x: M + measure(ratio + "×", "display", 300) + 40, y: bottomY + 150, size: 64, font: "serif", fill: P, lineHeight: 72 })
-    : "";
-  return { sheet: "ink", body: title("where it happened", "ink") + text(head, { y: 500, size: fit(head, "display", CW, 170), font: "display", fill: P }) + text("SHARE OF ALL MESSAGES, PROMPTS + REPLIES", { y: 584, size: 30, font: "mono", fill: P, opacity: 0.8, tracking: 0.02 }) + rows.join("") + extra };
+  const callout = (() => {
+    if (ratio < 2) return "";
+    const stat = comma(ratio) + "×";
+    const unitX = 36;
+    const statMax = fit(stat, "semibold", CW - measure(RATIO_UNIT, "medium", LINE) - unitX, RATIO_STAT, HERO);
+    const grid = ratioGrid(ratio);
+    const { top, size, y } = ratioLayout(rowsEnd, grid.h, statMax);
+    const figure = ratioFigure(c, grid, ratio, top, 1300);
+    const sw = measure(stat, "semibold", size, HERO);
+    return (
+      figure.svg +
+      text(stat, { y, size, font: "semibold", fill: c.t.accent, tracking: HERO, kin: kin("rise", 1500, true) }) +
+      text(RATIO_UNIT, { x: M + sw + unitX, y, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 1700) })
+    );
+  })();
+  return [text(head, { y: 380, size: headSize, font: "semibold", fill: c.t.ink, tracking: HEAD, kin: kin("rise") }), rows.join(""), callout].join("");
 }
 
-function models(w: Wrapped): Frame {
+function models(c: Ctx): string {
+  const w = c.w;
   const total = w.models.reduce((a, m) => a + m.replies, 0) || 1;
   const [first, ...rest] = w.models;
-  const name = upper(first?.label ?? "");
-  const size = Math.max(130, fit(name, "display", CW, 240));
-  const nameLines = wrap(name, "display", size, CW).slice(0, 2);
-  const after = 420 + nameLines.length * size * 0.9;
-  const shown = w.models.slice(0, 6);
-  const barY = 1500;
-  let bx = M;
-  const stack = shown.map((m, i) => {
-    const bw = Math.max(6, (CW * m.replies) / total);
-    const seg = rect(bx, barY, Math.min(bw, W - M - bx), 120, i === 0 ? S : I, i === 0 ? "" : 'fill-opacity="' + Math.max(0.15, 0.85 - i * 0.14).toFixed(2) + '"');
-    bx += bw;
-    return seg;
-  });
-  const rows = rest.slice(0, 5).map((m, i) => {
-    const y = after + 230 + i * 110;
+  const { size, nameLines } = displayName(nameCase(first?.label ?? ""), 160, 80);
+  const lh = size * 1.02;
+  const listed = Math.min(4, rest.length);
+  const blockH = size * CAP + (nameLines.length - 1) * lh + 170 + (listed > 0 ? 200 + (listed - 1) * 130 : 0);
+  const nameY = Math.max(400, 960 - blockH / 2) + size * CAP;
+  const after = nameY + (nameLines.length - 1) * lh;
+  // Slivers under 2% would draw as dashes, so they join the faint remainder.
+  const shown = w.models.slice(0, 6).filter((m, i) => i === 0 || m.replies / total >= 0.02);
+  const shares = shown.map((m) => m.replies);
+  const other = total - shares.reduce((a, b) => a + b, 0);
+  const barY = after + 170;
+  const rows = rest.slice(0, 4).map((m, i) => {
+    const y = barY + 200 + i * 130;
+    const d = 900 + i * 120;
     return [
-      text(String(i + 2).padStart(2, "0"), { y, size: 30, font: "monoBold", fill: S }),
-      text(upper(m.label), { x: M + 80, y, size: fit(upper(m.label), "monoBold", CW - 360, 34), font: "monoBold", fill: I }),
-      text(big(m.replies), { x: W - M, y, size: 34, font: "mono", fill: I, anchor: "end" }),
-      hline(y + 36, I, 0.25),
+      text(String(i + 2), { y, size: LINE, font: "medium", fill: c.t.ink3, kin: kin("fade", d) }),
+      text(clip(nameCase(m.label), "medium", LINE, CW - 240), { x: M + 72, y, size: LINE, font: "medium", fill: c.t.ink, kin: kin("fade", d) }),
+      text(percent(m.replies / total), { x: W - M, y, size: LINE, font: "medium", fill: c.t.ink2, anchor: "end", kin: kin("fade", d) }),
     ].join("");
   });
-  return {
-    sheet: "paper",
-    body: [
-      title("your ride or die", "paper"),
-      lines(nameLines, { y: 400 + size * 0.75, size, font: "display", fill: I, lineHeight: size * 0.9 }),
-      text(big(first?.replies ?? 0) + " REPLIES · " + Math.round(((first?.replies ?? 0) / total) * 100) + "% OF ALL REPLIES", { y: after + 90, size: 30, font: "monoBold", fill: S, tracking: 0.04 }),
-      hline(after + 140, I, 0.85),
-      rows.join(""),
-      text("SHARE OF REPLIES", { y: barY - 30, size: 26, font: "monoBold", fill: I, tracking: 0.06 }),
-      stack.join(""),
-      text(upper(first?.label ?? ""), { y: barY + 170, size: 26, font: "mono", fill: S }),
-      text(shown.length > 1 ? "+ " + (shown.length - 1) + " MORE" : "", { x: W - M, y: barY + 170, size: 26, font: "mono", fill: I, anchor: "end", opacity: 0.7 }),
-    ].join(""),
-  };
+  const colors = shares.map((_, i) => rankFill(c, i));
+  return [
+    label(c, "top model", nameY - size * CAP - 90),
+    lines(nameLines, { y: nameY, size, font: "semibold", fill: c.t.ink, lineHeight: lh, tracking: HERO, kin: kin("rise", 150) }),
+    text(percent((first?.replies ?? 0) / total) + " of replies", { y: after + 90, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 400) }),
+    segments(c, M, barY, CW, 10, other > 0 ? [...shares, other] : shares, other > 0 ? [...colors, c.t.faint] : colors, 550),
+    rows.join(""),
+  ].join("");
 }
 
-function code(w: Wrapped): Frame {
+function code(c: Ctx): string {
+  const w = c.w;
   const value = "+" + (w.code.added >= 1e8 ? compact(w.code.added) : comma(w.code.added));
+  const size = fit(value, "semibold", CW, 260, HERO);
+  const heroY = 300 + size * CAP;
+  const statY = heroY + 190;
   const r = seeded(w.code.added + 3);
-  const mini: string[] = [];
-  for (let i = 0; i < 20; i++) {
-    const y = 1230 + i * 24;
-    const kind = r();
-    const color = kind < 0.7 ? P : S;
-    let x = M + 70 + Math.floor(r() * 4) * 36;
-    mini.push(text(kind < 0.7 ? "+" : "-", { x: M, y: y + 13, size: 20, font: "monoBold", fill: color }));
-    for (let s = 0; s < 1 + Math.floor(r() * 3); s++) {
-      const len = 50 + r() * 220;
-      if (x + len > W - M - 40) break;
-      mini.push(rect(x, y, len, 13, color, 'fill-opacity="' + (kind < 0.7 ? 0.75 : 0.95) + '"'));
+  const removedShare = w.code.added + w.code.removed > 0 ? w.code.removed / (w.code.added + w.code.removed) : 0;
+  const py = statY + 150;
+  const rowPitch = 44;
+  const rowsN = Math.max(6, Math.floor((1700 - py) / rowPitch));
+  const removedRows = new Set<number>();
+  if (w.code.removed > 0) {
+    // Rows 2 through rowsN - 2 can show a deletion; draw from a finite pool without replacement, so any mix ends.
+    const pool = Array.from({ length: Math.max(0, rowsN - 3) }, (_, k) => k + 2);
+    const n = Math.min(pool.length, Math.max(1, Math.round(removedShare * rowsN)));
+    for (let k = 0; k < n; k++) {
+      const [row] = pool.splice(Math.floor(r() * pool.length), 1);
+      if (row !== undefined) removedRows.add(row);
+    }
+  }
+  const diff: string[] = [];
+  for (let i = 0; i < rowsN; i++) {
+    const y = py + i * rowPitch;
+    const removed = removedRows.has(i);
+    const d = 500 + i * 45;
+    let x = M + Math.floor(r() * 4) * 40;
+    const segs = 1 + Math.floor(r() * 3);
+    const hot = r() < 0.3 ? Math.floor(r() * segs) : -1;
+    for (let s = 0; s < segs; s++) {
+      const len = 40 + r() * 220;
+      if (x + len > W - M) break;
+      const fill = removed ? c.t.ranked[3] ?? c.t.faint : s === hot ? c.t.accent : c.t.mid;
+      diff.push(rect(x, y - 5, len, 10, fill, `rx="5" ${kin("grow-x", d + s * 60)}`));
       x += len + 16;
     }
   }
-  return {
-    sheet: "ink",
-    body: [
-      title("your agents wrote", "ink"),
-      text(value, { y: 720, size: fit(value, "display", CW, 430, -0.01), font: "display", fill: P, tracking: -0.01 }),
-      text("LINES OF CODE", { y: 810, size: 44, font: "monoBold", fill: P, tracking: 0.2 }),
-      text("-" + big(w.code.removed) + " DELETED", { y: 930, size: 36, font: "monoBold", fill: S }),
-      text(big(w.code.toolCalls) + " TOOL CALLS · " + big(w.code.shell) + " SHELL COMMANDS", { y: 1000, size: 30, font: "mono", fill: P, opacity: 0.8 }),
-      hline(1160, P, 0.4),
-      mini.join(""),
-    ].join(""),
-  };
+  return [
+    text(value, { y: heroY, size, font: "semibold", fill: c.t.ink, tracking: HERO, kin: kin("rise", 0, true) }),
+    text("lines written", { y: heroY + 100, size: SUB, font: "medium", fill: c.t.ink2, tracking: HEAD, kin: kin("fade", 250) }),
+    text("−" + compact(w.code.removed) + " deleted · " + compact(w.code.toolCalls) + " tool calls", { y: statY, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 450) }),
+    diff.join(""),
+  ].join("");
 }
 
-function vibes(w: Wrapped): Frame {
-  const v = w.vibes;
-  const fourth: [string, string] = v.absolutelyRight > 0 ? [big(v.absolutelyRight), "TIMES IT SAID \"YOU'RE ABSOLUTELY RIGHT\""] : [big(v.broken), "TIMES YOU SAID IT'S STILL NOT WORKING"];
-  const tiles: [string, string][] = [[big(v.please), "TIMES YOU SAID PLEASE"], [big(v.thanks), "TIMES YOU SAID THANKS"], [big(v.swears), "TIMES YOU SWORE AT IT"], fourth];
-  const tw = (CW - 24) / 2;
-  const th = 600;
-  const valueSize = Math.min(...tiles.map(([value]) => fit(value, "display", tw - 72, 300)));
-  const body = tiles.map(([value, label], i) => {
-    const x = M + (i % 2) * (tw + 24);
-    const y = 420 + Math.floor(i / 2) * (th + 24);
-    const inv = i === 3;
+function vibes(c: Ctx): string {
+  const v = c.w.vibes;
+  const fourth: { value: number; label: string; icon: Emoji } =
+    v.absolutelyRight > 0 ? { value: v.absolutelyRight, label: "“you’re absolutely right”", icon: "sparkles" } : { value: v.broken, label: "“still not working”", icon: "skull" };
+  const tiles: { value: number; label: string; icon: Emoji }[] = [
+    { value: v.please, label: "please", icon: "pray" },
+    { value: v.thanks, label: "thanks", icon: "handshake" },
+    { value: v.swears, label: "swears", icon: "rage" },
+    fourth,
+  ];
+  const half = CW / 2;
+  const gap = 48;
+  const icon = 96;
+  // The last beat lands after a pause, so the punchline gets its own moment.
+  const beats = [0, 550, 1100, 2300];
+  const valueSize = Math.min(...tiles.map((t) => fit(comma(t.value), "semibold", half - gap, 220, HERO)));
+  return tiles
+    .map((t, i) => {
+      const x = i % 2 === 0 ? M : M + half + gap / 2;
+      const vy = 800 + Math.floor(i / 2) * 620;
+      const d = beats[i] ?? 0;
+      const labelSize = Math.min(LINE, fit(t.label, "medium", half - gap / 2, LINE));
+      return [
+        c.d.emoji(t.icon, x, vy - valueSize * CAP - 48 - icon, icon, kin("pop", d)),
+        text(comma(t.value), { x, y: vy, size: valueSize, font: "semibold", fill: i === 3 ? c.t.accent : c.t.ink, tracking: HERO, kin: kin(i === 3 ? "pop" : "rise", d, true) }),
+        text(t.label, { x, y: vy + 80, size: labelSize, font: "medium", fill: i === 3 ? c.t.ink : c.t.ink2, kin: kin("fade", d + 150) }),
+      ].join("");
+    })
+    .join("");
+}
+
+/** Projects worth naming: an older wrapped.json can still list a parent folder such as "projects". */
+const namedProjects = (w: Wrapped): Wrapped["projects"] => w.projects.filter((p) => !isGenericFolder(p.name));
+
+function projects(c: Ctx): string {
+  const w = c.w;
+  const [first, ...rest] = namedProjects(w).slice(0, 5);
+  const { size, nameLines } = displayName(first?.name ?? "", 220, 92);
+  const lh = size * 1.02;
+  const blockH = size * CAP + (nameLines.length - 1) * lh + (rest.length > 0 ? 300 + (rest.length - 1) * 150 + 40 : 100);
+  const nameY = Math.max(400, 960 - blockH / 2) + size * CAP;
+  const after = nameY + (nameLines.length - 1) * lh;
+  const most = first?.prompts ?? 1;
+  const rows = rest.map((p, i) => {
+    const y = after + 300 + i * 150;
+    const d = 800 + i * 160;
     return [
-      rect(x, y, tw, th, inv ? I : "none", inv ? "" : 'stroke="' + I + '" stroke-width="3"'),
-      text(String(i + 1).padStart(2, "0"), { x: x + 36, y: y + 64, size: 26, font: "monoBold", fill: inv ? S : I }),
-      text(value, { x: x + 36, y: y + 380, size: valueSize, font: "display", fill: inv ? S : I }),
-      lines(wrap(label, "monoBold", 26, tw - 72), { x: x + 36, y: y + 470, size: 26, font: "monoBold", fill: inv ? P : I, lineHeight: 36 }),
+      text(clip(p.name, "medium", LINE, CW - 200), { y, size: LINE, font: "medium", fill: c.t.ink, kin: kin("fade", d) }),
+      text(big(p.prompts), { x: W - M, y, size: LINE, font: "medium", fill: c.t.ink2, anchor: "end", kin: kin("fade", d) }),
+      bar(c, M, y + 30, CW, p.prompts / most, rankFill(c, i + 1), d + 100, 6),
     ].join("");
   });
-  return { sheet: "paper", body: title("the vibe check.", "paper") + body.join("") };
+  return [
+    label(c, "top projects", nameY - size * CAP - 90),
+    lines(nameLines, { y: nameY, size, font: "semibold", fill: c.t.ink, lineHeight: lh, tracking: HERO, kin: kin("rise", 150) }),
+    text(plural(first?.prompts ?? 0, "prompt", "prompts"), { y: after + 100, size: LINE, font: "medium", fill: c.t.accent, kin: kin("fade", 450) }),
+    rows.join(""),
+  ].join("");
 }
 
-function projects(w: Wrapped): Frame {
-  const [first, ...rest] = w.projects.slice(0, 5);
-  const name = upper(first?.name ?? "");
-  const size = Math.max(120, fit(name, "display", CW, 260));
-  const wrapped = wrap(name, "display", size, CW);
-  const nameLines = wrapped.length > 2 ? [wrapped[0]!, wrapped[1]!.replace(/[-_.]$/, "") + "..."] : wrapped;
-  const after = 400 + nameLines.length * size * 0.9;
-  const most = first?.prompts ?? 1;
-  const rows = rest.slice(0, 4).map((p, i) => {
-    const y = after + 270 + i * 160;
-    return text(String(i + 2).padStart(2, "0"), { y, size: 30, font: "monoBold", fill: S }) + text(upper(p.name), { x: M + 80, y, size: fit(upper(p.name), "monoBold", CW - 330, 36), font: "monoBold", fill: P }) + text(big(p.prompts), { x: W - M, y, size: 34, font: "mono", fill: P, anchor: "end" }) + meter(M + 80, y + 30, CW - 80, p.prompts / most, P, P);
+/** The emoji above each class title; any other key, including "regular", gets sparkles. */
+const CLASS_EMOJI = new Map<string, Emoji>([
+  ["furnace", "fire"],
+  ["night", "moon"],
+  ["manager", "brain"],
+  ["builder", "zap"],
+  ["polite", "pray"],
+  ["essay", "memo"],
+  ["terse", "speech"],
+  ["weekend", "calendar"],
+  ["daily", "sun"],
+]);
+
+function persona(c: Ctx): string {
+  const p = c.w.persona;
+  const cx = W / 2;
+  const longest = p.title.split(" ").reduce((a, b) => (measure(b, "semibold", 100) > measure(a, "semibold", 100) ? b : a), "");
+  const size = Math.min(220, fit(longest, "semibold", CW, 220, HERO));
+  const nameLines = measure(p.title, "semibold", size, HERO) <= CW ? [p.title] : wrap(p.title, "semibold", size, CW, HERO);
+  const lh = size;
+  const block = size * CAP + (nameLines.length - 1) * lh;
+  const nameY = 980 - block / 2 + size * CAP;
+  const desc = balance(typo(p.line), "medium", LEAD, CW - 80, HEAD);
+  const descY = nameY + (nameLines.length - 1) * lh + 150;
+  const labelY = nameY - size * CAP - 120;
+  const icon = 176;
+  return [
+    `<g data-emblem="${esc(p.key)}">${c.d.emoji(CLASS_EMOJI.get(p.key) ?? "sparkles", cx - icon / 2, Math.max(TOP_Y + 40, labelY - 76 - icon), icon, kin("pop", 100))}</g>`,
+    text("your class", { x: cx, y: labelY, size: LINE, font: "medium", fill: c.t.ink2, anchor: "middle", kin: kin("fade", 300) }),
+    lines(nameLines, { x: cx, y: nameY, size, font: "semibold", fill: c.t.ink, lineHeight: lh, anchor: "middle", tracking: HERO, kin: kin("pop", 500) }),
+    lines(desc, { x: cx, y: descY, size: LEAD, font: "medium", fill: c.t.ink, lineHeight: 70, anchor: "middle", tracking: HEAD, kin: kin("rise", 1100) }),
+  ].join("");
+}
+
+/**
+ * Off the record: the lead finding as a big cobalt number with its line, then up to two more findings as
+ * white numerals with muted captions. The open space above, between and below them is shared evenly.
+ */
+function roast(c: Ctx): string {
+  const [lead, ...rest] = freshRoasts(c.w);
+  if (!lead) return "";
+  const skull = 64;
+  const size = fit(lead.stat, "semibold", CW, 260, HERO);
+  const statY = 400 + size * CAP;
+  const leadLines = balance(typo(lead.line), "medium", LEAD, CW, HEAD);
+  const leadEnd = statY + 140 + (leadLines.length - 1) * 70;
+  const statSize = Math.min(120, ...rest.slice(0, 2).map((r) => fit(r.stat, "semibold", CW, 120, HERO)));
+  const items = rest.slice(0, 2).map((r) => ({ stat: r.stat, ls: balance(typo(r.line), "medium", LINE, CW).slice(0, 2) }));
+  const itemH = (ls: string[]): number => statSize * CAP + 72 + (ls.length - 1) * 54;
+  const stack = items.reduce((a, r) => a + itemH(r.ls), 0);
+  // Equal gaps above and between the follow-ups; the bottom gap is a little tighter, since the command sits under it.
+  const room = 1690 - leadEnd - stack;
+  const gapN = items.length + 0.6;
+  const gap = Math.max(96, Math.min(220, room / gapN));
+  let y = leadEnd + gap;
+  const follow = items.map(({ stat, ls }, i) => {
+    const d = 2400 + i * 450;
+    const top = y + statSize * CAP;
+    y += itemH(ls) + gap;
+    return (
+      text(stat, { y: top, size: statSize, font: "semibold", fill: c.t.ink, tracking: HERO, kin: kin("rise", d) }) +
+      lines(ls, { y: top + 72, size: LINE, font: "medium", fill: c.t.ink2, lineHeight: 54, kin: kin("fade", d + 150) })
+    );
   });
-  return {
-    sheet: "ink",
-    body: [
-      title("you basically lived in", "ink"),
-      lines(nameLines, { y: 400 + size * 0.75, size, font: "display", fill: S, lineHeight: size * 0.9 }),
-      text(big(first?.prompts ?? 0) + " PROMPTS", { y: after + 90, size: 30, font: "monoBold", fill: P, tracking: 0.04 }),
-      hline(after + 150, P, 0.85),
-      rows.join(""),
-    ].join(""),
-  };
-}
-
-function persona(w: Wrapped): Frame {
-  const p = w.persona;
-  const name = upper(p.title);
-  const size = Math.min(230, fit(name.split(" ").reduce((a, b) => (b.length > a.length ? b : a), ""), "display", CW - 140, 230));
-  const nameLines = wrap(name, "display", size, CW - 140);
-  const boxH = nameLines.length * size * 0.9 + 150;
-  const boxY = 520;
-  const desc = wrap(p.line, "serif", 80, CW);
-  return {
-    sheet: "signal",
-    body: [
-      text("CLASSIFICATION", { y: 300, size: 30, font: "monoBold", fill: I, tracking: 0.12 }),
-      text("based on " + comma(w.prompts) + " prompts. no appeals.", { y: 350, size: 30, font: "mono", fill: I, opacity: 0.8 }),
-      '<g transform="rotate(-4 540 ' + (boxY + boxH / 2) + ')">' +
-        rect(M + 10, boxY, CW - 20, boxH, "none", 'stroke="' + I + '" stroke-width="10"') +
-        rect(M + 30, boxY + 20, CW - 60, boxH - 40, "none", 'stroke="' + I + '" stroke-width="3"') +
-        lines(nameLines, { x: W / 2, y: boxY + 75 + size * 0.75, size, font: "display", fill: I, lineHeight: size * 0.9, anchor: "middle" }) +
-        "</g>",
-      lines(desc, { y: boxY + boxH + 200, size: 80, font: "serif", fill: I, lineHeight: 88 }),
-      p.traits.length > 0 ? text("ALSO: " + upper(p.traits.join(", ")), { y: 1720, size: 28, font: "monoBold", fill: I, tracking: 0.04 }) : "",
-    ].join(""),
-  };
-}
-
-function roast(w: Wrapped): Frame {
-  const [lead, ...rest] = w.roasts;
-  if (!lead) return { sheet: "ink", body: "" };
-  const leadLines = wrap(lead.line, "bold", 76, CW);
-  let y = 760 + 300 + leadLines.length * 80 + 90;
-  const items = rest.map((r, i) => {
-    const ls = wrap(r.stat + " " + r.line, "bold", 58, CW);
-    const out = text("FINDING " + String(i + 2).padStart(2, "0"), { y, size: 26, font: "monoBold", fill: S, tracking: 0.1 }) + lines(ls, { y: y + 66, size: 58, font: "bold", fill: P, lineHeight: 62, opacity: 0.9 });
-    y += 66 + ls.length * 62 + 56;
-    return out;
-  });
-  return {
-    sheet: "ink",
-    body: [
-      text("INCIDENT REPORT " + serial(w), { y: 260, size: 30, font: "monoBold", fill: S, tracking: 0.08 }),
-      title("we need to talk.", "ink", 400, 130),
-      hline(500, P, 0.85),
-      text("FINDING 01", { y: 600, size: 28, font: "monoBold", fill: S, tracking: 0.1 }),
-      text(lead.stat, { y: 900, size: fit(lead.stat, "display", CW, 330, -0.01), font: "display", fill: S, tracking: -0.01 }),
-      lines(leadLines, { y: 1000, size: 76, font: "bold", fill: P, lineHeight: 80 }),
-      items.join(""),
-    ].join(""),
-  };
+  return [
+    c.d.emoji("skull", M, LABEL_Y - 15 - skull / 2, skull, kin("pop", 200)),
+    text("off the record", { x: M + skull + 20, y: LABEL_Y, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade") }),
+    text(lead.stat, { y: statY, size, font: "semibold", fill: c.t.accent, tracking: HERO, kin: kin("drop", 900) }),
+    lines(leadLines, { y: statY + 140, size: LEAD, font: "medium", fill: c.t.ink, lineHeight: 70, tracking: HEAD, kin: kin("fade", 1400) }),
+    follow.join(""),
+  ].join("");
 }
 
 function topTool(w: Wrapped): string {
   const byTool = new Map<ToolKind, number>();
   for (const s of w.sources) byTool.set(s.tool, (byTool.get(s.tool) ?? 0) + s.share);
   const best = [...byTool.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
-  return best ? TOOL_LABEL[best[0]] : "-";
+  return best ? nameCase(TOOL_LABEL[best[0]]) : "none";
 }
 
-function spec(w: Wrapped, today: number): Frame {
-  const who = w.name ? upper(w.name) : "SPEC SHEET";
-  const rows: [string, string][] = [
-    ["DAYS WITH AI", comma(w.activeDays)],
-    ["PROMPTS", big(w.prompts)],
-    [w.tokens.total > 0 ? "TOKENS" : "WORDS TYPED", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.wordsTyped)],
-    [w.cost > 0 ? "AT API PRICES, EST." : "REPLIES", w.cost > 0 ? money(w.cost) : big(w.replies)],
-    ["TOP MODEL", upper(w.models[0]?.label ?? "-")],
-    ["TOP TOOL", upper(topTool(w))],
-    ["PEAK HOUR", upper(hourLabel(w.peakHour))],
-    ["LINES OF CODE", w.code.added > 0 ? big(w.code.added) : "-"],
-    ["CLASS", upper(w.persona.title)],
+function spec(c: Ctx): string {
+  const w = c.w;
+  const who = w.name ?? "your year";
+  const series = promptSeries(w);
+  const metrics: { label: string; value: string; hot: boolean }[] = [
+    { label: "days", value: comma(w.activeDays), hot: false },
+    { label: "prompts", value: big(w.prompts), hot: false },
+    { label: w.tokens.total > 0 ? "tokens" : "words typed", value: w.tokens.total > 0 ? compact(w.tokens.total) : big(w.wordsTyped), hot: false },
+    { label: w.cost > 0 ? "at api prices" : "replies", value: w.cost > 0 ? money(w.cost) : big(w.replies), hot: w.cost > 0 },
   ];
-  const body = rows.map(([label, value], i) => {
-    const y = 560 + i * 92;
-    return text(label, { y, size: 28, font: "mono", fill: I, tracking: 0.04 }) + text(value, { x: W - M, y: y + 6, size: fit(value, "display", CW * 0.55, 66), font: "display", fill: i < 4 ? S : I, anchor: "end" }) + hline(y + 32, I, 0.3);
+  const half = CW / 2;
+  const valueSize = Math.min(...metrics.map((m) => fit(m.value, "semibold", half - 40, 112, HERO)));
+  const nameSize = fit(who, "semibold", CW, 180, HERO);
+  const nameY = 200 + nameSize * CAP;
+  const gridTop = nameY + 170;
+  const grid = metrics.map((m, i) => {
+    const x = M + (i % 2) * half;
+    const y = gridTop + Math.floor(i / 2) * 210 + valueSize * CAP;
+    const d = 200 + i * 150;
+    return [
+      text(m.value, { x, y, size: valueSize, font: "semibold", fill: m.hot ? c.t.accent : c.t.ink, tracking: HERO, kin: kin("rise", d, true) }),
+      caption(c, m.label, { x, y: y + 52, d }),
+    ].join("");
   });
-  return {
-    sheet: "paper",
-    body: [
-      text(who, { y: 330, size: fit(who, "display", CW * 0.7, 190), font: "display", fill: I }),
-      text(periodLabel(w), { y: 430, size: Math.min(80, fit(periodLabel(w), "serif", CW, 80)), font: "serif", fill: I }),
-      hline(480, I, 0.85),
-      body.join(""),
-      monthGrid(w, M, 1390, CW, 26, 16, logWindow(w).partial, today),
-      rect(M, 1730, 12, 16, I, 'rx="2"'),
-      text("ACTIVE", { x: M + 22, y: 1746, size: 26, font: "mono", fill: I }),
-      rect(M + 150, 1730, 12, 16, S, 'rx="2"'),
-      text("BUSIEST QUARTER", { x: M + 172, y: 1746, size: 26, font: "mono", fill: I }),
-      circle(M + 6, 1766, 4, I, 'fill-opacity="0.55"'),
-      text("NO ACTIVITY", { x: M + 22, y: 1775, size: 26, font: "mono", fill: I }),
-      rect(M + 245, 1761, 10, 10, "none", 'stroke="' + I + '" stroke-opacity="0.45" stroke-width="1.5"'),
-      text("NOT YET", { x: M + 265, y: 1775, size: 26, font: "mono", fill: I }),
-      logWindow(w).marks ? '<line x1="' + (M + 410) + '" y1="1777" x2="' + (M + 422) + '" y2="1755" stroke="' + I + '" stroke-opacity="0.5" stroke-width="2.5"/>' + text("BEFORE YOUR LOGS", { x: M + 434, y: 1775, size: 26, font: "mono", fill: I }) : "",
-    ].join(""),
-  };
+  const rows: [string, string][] = [
+    ["top model", nameCase(w.models[0]?.label ?? "none")],
+    ["top tool", topTool(w)],
+    ["peak hour", hour(w.peakHour)],
+    ["lines of code", w.code.added > 0 ? big(w.code.added) : "none"],
+    ["class", w.persona.title],
+  ];
+  const kvTop = gridTop + 420 + valueSize * CAP;
+  const kv = rows.map(([k, value], i) => {
+    const y = kvTop + i * 76;
+    const d = 800 + i * 90;
+    return [
+      text(k, { y, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", d) }),
+      text(clip(value, "semibold", LINE, CW * 0.6), { x: W - M, y, size: LINE, font: "semibold", fill: c.t.ink, anchor: "end", kin: kin("fade", d) }),
+    ].join("");
+  });
+  const pulseTop = kvTop + 4 * 76 + 80;
+  return [
+    text(who, { y: nameY, size: nameSize, font: "semibold", fill: c.t.ink, tracking: HERO, kin: kin("rise") }),
+    text(windowText(w) === String(w.year) ? w.year + " with ai" : windowText(w), { y: nameY + 72, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 150) }),
+    grid.join(""),
+    kv.join(""),
+    pulse(c, series, M, pulseTop, CW, Math.max(80, 1640 - pulseTop), 1300, 700),
+    caption(c, series.interval === "week" ? "weekly prompts" : "daily prompts", { y: 1712, d: 1300 }),
+  ].join("");
 }
+
+// ---------- squares for X ----------
 
 export function totalCard(w: Wrapped): Card {
   const side = W;
-  const hero = w.cost > 0 ? money(w.cost) : w.tokens.total > 0 ? compact(w.tokens.total) : big(w.prompts);
-  const heroLabel = w.cost > 0 ? "AT API PRICES, THAT WOULD COST" : w.tokens.total > 0 ? "TOKENS USED" : "PROMPTS SENT";
-  const period = periodLabel(w);
-  const stats: [string, string][] = [
-    ["ACTIVE DAYS", comma(w.activeDays)],
-    ["PROMPTS", big(w.prompts)],
-    [w.tokens.total > 0 ? "TOKENS" : "REPLIES", w.tokens.total > 0 ? compact(w.tokens.total) : big(w.replies)],
-  ];
-  const colW = CW / 3;
-  const row = stats.map(([label, value], i) => text(label, { x: M + i * colW, y: 652, size: 28, font: "monoBold", fill: P, opacity: 0.8, tracking: 0.06 }) + text(value, { x: M + i * colW, y: 744, size: fit(value, "display", colW - 30, 104), font: "display", fill: P }));
-  const byTool = new Map<string, number>();
-  for (const s of w.sources) {
-    const name = upper(s.label.replace(/ #\d+$/, ""));
-    byTool.set(name, (byTool.get(name) ?? 0) + s.share);
-  }
-  const toolRows = [...byTool.entries()].sort((a, b) => b[1] - a[1]);
-  let x = M;
-  const strip = toolRows.map(([, share], i) => {
-    const bw = Math.max(8, CW * share);
-    const seg = rect(x, 800, Math.min(bw, W - M - x) - (i < toolRows.length - 1 ? 4 : 0), 40, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"');
-    x += bw;
-    return seg;
-  });
-  const shown = toolRows.slice(0, 4);
-  const list = shown.map(([name, share], i) => {
-    const cx = M + (i % 2) * (CW / 2 + 12);
-    const cy = 884 + Math.floor(i / 2) * 40;
-    return rect(cx, cy - 22, 22, 22, i === 0 ? S : P, i === 0 ? "" : 'fill-opacity="' + Math.max(0.2, 0.9 - i * 0.18).toFixed(2) + '"') + text(name + " " + Math.round(share * 100) + "%", { x: cx + 36, y: cy, size: Math.min(30, fit(name + " 100%", "monoBold", CW / 2 - 60, 30)), font: "monoBold", fill: P });
-  });
-  const body = [
-    rect(36, 36, W - 72, side - 72, "none", 'stroke="' + P + '" stroke-opacity="0.85" stroke-width="3"'),
-    text("AI WRAPPED / " + w.year, { y: 112, size: 28, font: "monoBold", fill: P, tracking: 0.08 }),
-    text("ONE TOTAL", { x: W - M, y: 112, size: 28, font: "mono", fill: P, anchor: "end", tracking: 0.08 }),
-    hline(140, P, 0.85),
-    text(period, { y: 222, size: Math.min(80, fit(period, "serif", CW, 80)), font: "serif", fill: P }),
-    text(heroLabel, { y: 296, size: 46, font: "bold", fill: P, tracking: 0.02 }),
-    text(hero, { y: 500, size: fit(hero, "display", CW, 205, -0.01), font: "display", fill: S, tracking: -0.01 }),
-    text(w.cost > 0 ? "ESTIMATE FROM LOCAL LOGS. NOT A BILL." : "FROM LOCAL LOGS ON THIS MACHINE.", { y: 580, size: 32, font: "monoBold", fill: P, opacity: 0.85, tracking: 0.02 }),
-    hline(610, P, 0.4),
-    row.join(""),
-    text("SHARE OF MESSAGES · " + w.accountCount + (w.accountCount === 1 ? " ACCOUNT" : " ACCOUNTS"), { y: 786, size: 24, font: "mono", fill: P, opacity: 0.75, tracking: 0.04 }),
-    strip.join(""),
-    list.join(""),
-    hline(side - 128, P, 0.85),
-    text("$ npx aiwrapped", { y: side - 78, size: 28, font: "monoBold", fill: P }),
-    text("made locally. 0 bytes uploaded.", { x: W - M, y: side - 78, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
-  ].join("");
-  return { slug: "total-square", title: "the total, for x", svg: doc(I, body, side) };
+  const svg = compose(
+    w,
+    "dark",
+    (c) => {
+      const hero = w.cost > 0 ? money(w.cost) : w.tokens.total > 0 ? compact(w.tokens.total) : big(w.prompts);
+      const heroLabel = w.cost > 0 ? "at api prices" : w.tokens.total > 0 ? "tokens" : "prompts";
+      // The year sits top right, so the left names only the person and, for a partial log, its dates.
+      const who = [w.name, logWindow(w).partial ? windowText(w) : null].filter((x) => x !== null).join(" · ") || "aiwrapped";
+      const size = fit(hero, "semibold", CW, 240, HERO);
+      const heroY = 270 + size * CAP;
+      const stats: [string, string][] = [
+        [comma(w.activeDays), "days"],
+        [big(w.prompts), "prompts"],
+        w.tokens.total > 0 ? [compact(w.tokens.total), "tokens"] : [big(w.replies), "replies"],
+      ];
+      const colW = CW / 3;
+      const statSize = Math.min(...stats.map(([v]) => fit(v, "semibold", colW - 30, 80, HEAD)));
+      const statY = heroY + 220;
+      const row = stats.map(([value, l], i) => {
+        const d = 600 + i * 150;
+        return text(value, { x: M + i * colW, y: statY, size: statSize, font: "semibold", fill: c.t.ink, tracking: HEAD, kin: kin("rise", d, true) }) + caption(c, l, { x: M + i * colW, y: statY + 48, d });
+      });
+      const byTool = new Map<string, number>();
+      for (const s of w.sources) {
+        const name = nameCase(TOOL_LABEL[s.tool]);
+        byTool.set(name, (byTool.get(name) ?? 0) + s.share);
+      }
+      const toolRows = [...byTool.entries()].sort((a, b) => b[1] - a[1]);
+      const barY = statY + 130;
+      const legend: Seg[] = toolRows.slice(0, 4).map(([name, share], i) => ({ text: (i > 0 ? "   " : "") + name + " " + percent(share), fill: i === 0 ? c.t.ink : c.t.ink2 }));
+      const colors = toolRows.map((_, i) => (i === 0 ? c.t.accent : (c.t.ranked[Math.min(i - 1, c.t.ranked.length - 1)] ?? c.t.mid)));
+      const yearStr = String(w.year);
+      const whoFit = clip(who, "medium", CAPTION, CW - measure(yearStr, "medium", CAPTION) - 36);
+      return [
+        caption(c, whoFit, { y: TOP_Y }),
+        caption(c, yearStr, { x: W - M, y: TOP_Y, anchor: "end" }),
+        text(hero, { y: heroY, size, font: "semibold", fill: c.t.accent, tracking: HERO, kin: kin("rise", 0, true) }),
+        text(heroLabel, { y: heroY + 76, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade", 300) }),
+        row.join(""),
+        toolRows.length > 0 ? segments(c, M, barY, CW, 8, toolRows.map(([, s]) => s), colors, 1000) : "",
+        toolRows.length > 0 ? text(legend, { y: barY + 60, size: CAPTION, font: "medium", fill: c.t.ink2, kin: kin("fade", 1100) }) : "",
+      ].join("");
+    },
+    side,
+  );
+  return { slug: "total-square", title: "the total, for x", svg };
 }
 
 export function roastSquare(w: Wrapped): Card | null {
-  const lead = w.roasts[0];
+  const lead = freshRoasts(w)[0];
   if (!lead) return null;
   const side = W;
-  const leadLines = wrap(lead.line, "bold", 64, CW).slice(0, 3);
-  const note = windowNote(w) || String(w.year) + " · LOCAL LOGS ONLY";
-  const body = [
-    rect(36, 36, W - 72, side - 72, "none", 'stroke="' + P + '" stroke-opacity="0.85" stroke-width="3"'),
-    text("INCIDENT REPORT " + serial(w), { y: 112, size: 28, font: "monoBold", fill: S, tracking: 0.08 }),
-    text("FINDING 01", { x: W - M, y: 112, size: 28, font: "mono", fill: P, anchor: "end", tracking: 0.08 }),
-    hline(140, P, 0.85),
-    title("we need to talk.", "ink", 262, 110),
-    text(lead.stat, { y: 600, size: fit(lead.stat, "display", CW, 320, -0.01), font: "display", fill: S, tracking: -0.01 }),
-    lines(leadLines, { y: 720, size: 64, font: "bold", fill: P, lineHeight: 70 }),
-    text(note, { y: side - 162, size: 26, font: "monoBold", fill: P, opacity: 0.8, tracking: 0.04 }),
-    hline(side - 128, P, 0.85),
-    text("$ npx aiwrapped --roast", { y: side - 78, size: 28, font: "monoBold", fill: P }),
-    text("0 bytes uploaded.", { x: W - M, y: side - 78, size: 28, font: "mono", fill: P, anchor: "end", opacity: 0.75 }),
-  ].join("");
-  return { slug: "roast-square", title: "the roast, for x", svg: doc(I, body, side) };
+  const svg = compose(
+    w,
+    "dark",
+    (c) => {
+      const size = fit(lead.stat, "semibold", CW, 280, HERO);
+      const leadLines = balance(typo(lead.line), "medium", 48, CW, HEAD).slice(0, 3);
+      const block = 60 + 70 + size * CAP + 110 + (leadLines.length - 1) * 60;
+      const titleY = Math.round(TOP_Y + (footY(side) - TOP_Y - block) / 2 + 44);
+      const statY = titleY + 70 + size * CAP;
+      return [
+        c.d.emoji("skull", M, titleY - 15 - 32, 64, kin("pop", 200)),
+        text("off the record", { x: M + 84, y: titleY, size: LINE, font: "medium", fill: c.t.ink2, kin: kin("fade") }),
+        text(lead.stat, { y: statY, size, font: "semibold", fill: c.t.accent, tracking: HERO, kin: kin("drop", 800) }),
+        lines(leadLines, { y: statY + 110, size: 48, font: "medium", fill: c.t.ink, lineHeight: 60, tracking: HEAD, kin: kin("fade", 1200) }),
+      ].join("");
+    },
+    side,
+    "npx aiwrapped --roast",
+  );
+  return { slug: "roast-square", title: "the roast, for x", svg };
 }
 
 export interface CardOptions { roast: boolean; hideProjects: boolean; today: number }
 
 export function buildCards(w: Wrapped, o: CardOptions): Card[] {
-  const plan: [string, string, () => Frame, boolean][] = [
-    ["cover", "your year with ai", () => cover(w), true],
-    ["receipts", "the receipts", () => receipts(w), true],
-    ["punched", logWindow(w).partial ? "your logged days" : "your year, punched", () => punched(w, o.today), w.activeDays > 0],
-    ["prompts", "prompts you sent", () => prompts(w), w.prompts > 0],
-    ["peak-hour", "your peak hour", () => dial(w), w.prompts >= 10],
-    ["tools", "where it happened", () => tools(w), w.sources.length > 0],
-    ["models", "your top model", () => models(w), w.models.length > 0],
-    ["code", "code your agents wrote", () => code(w), w.code.added > 0],
-    ["vibes", "the vibe check", () => vibes(w), w.prompts > 0],
-    ["projects", "where you lived", () => projects(w), !o.hideProjects && w.projects.length > 0],
-    ["class", "your classification", () => persona(w), true],
-    ["roast", "incident report", () => roast(w), o.roast && w.roasts.length > 0],
-    ["spec-sheet", "your year, one sheet", () => spec(w, o.today), true],
+  const plan: [string, string, ToneKey, (c: Ctx) => string, boolean][] = [
+    ["cover", "your year with ai", "dark", cover, true],
+    ["receipts", "the totals", "light", receipts, true],
+    ["punched", "active days", "dark", (c) => punched(c, o.today), w.activeDays > 0],
+    ["prompts", "you sent", "light", prompts, w.prompts > 0],
+    ["peak-hour", "peak hour", "dark", dial, w.prompts >= 10],
+    ["tools", "where you worked", "light", tools, w.sources.length > 0],
+    ["models", "top model", "dark", models, w.models.length > 0],
+    ["code", "your agents wrote", "light", code, w.code.added > 0],
+    ["vibes", "vibe check", "dark", vibes, w.prompts > 0],
+    ["projects", "top projects", "light", projects, !o.hideProjects && namedProjects(w).length > 0],
+    ["class", "your class", "cobalt", persona, true],
+    ["roast", "off the record", "dark", roast, o.roast && w.roasts.length > 0],
+    ["spec-sheet", "your year on one sheet", "light", spec, true],
   ];
-  const chosen = plan.filter((p) => p[3]);
-  return chosen.map(([slug, t, make], i) => ({ slug, title: t, svg: frame(w, make(), i, chosen.length) }));
+  return plan.filter((p) => p[4]).map(([slug, title, tone, make]) => ({ slug, title, svg: compose(w, tone, make) }));
 }
 
 export type { FontKey };

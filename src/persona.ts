@@ -1,5 +1,5 @@
 import { dayLabel } from "./clock.js";
-import { compact, money } from "./format.js";
+import { comma, compact, money } from "./format.js";
 import type { Wrapped } from "./stats.js";
 
 export interface Persona { key: string; title: string; line: string; traits: string[] }
@@ -31,24 +31,73 @@ export function pickPersona(w: Base, now: number): Persona {
 
 export interface Roast { stat: string; line: string }
 
-export function pickRoasts(w: Base): Roast[] {
-  const r: (Roast & { score: number })[] = [];
+/** A candidate finding. `fresh` findings show nowhere else in the story; stale ones repeat a stat another card already shows. */
+interface Finding extends Roast { score: number; fresh: boolean }
+
+/** The roast card has room for one lead finding and two follow-ups. */
+const ROASTS = 3;
+
+/** Normalizes a stat so "1,015×", "1015" and "1,015 prompts" compare equal on their number and unit. */
+const statKey = (s: string): string => s.toLowerCase().replace(/[×,\s]/g, "").replace(/(prompts?|words?|days?)$/, "");
+
+export function seenStats(w: Base): Set<string> {
+  const v = w.vibes;
+  const nums = [v.please, v.thanks, v.swears, v.absolutelyRight > 0 ? v.absolutelyRight : v.broken, w.busiestDay.count, w.activeDays, w.prompts, w.sessions];
+  if (w.cost === 0) nums.push(w.wordsRead);
+  const shown = [money(w.cost), w.lateNightPct + "%", String(w.longestStreak.days), ...nums.flatMap((n) => [comma(n), compact(n)])];
+  return new Set(shown.map(statKey));
+}
+
+/** Every finding, best first: the ones no other card shows, then the repeats. */
+function ranked(w: Base): Finding[] {
+  const seen = seenStats(w);
+  const out: Finding[] = [];
   const add = (score: number, stat: string, line: string) => {
-    if (score > 0 && Number.isFinite(score)) r.push({ score, stat, line });
+    if (score > 0 && Number.isFinite(score)) out.push({ score, fresh: !seen.has(statKey(stat)), stat, line });
   };
   const v = w.vibes;
+  const ls = w.longestSession;
+  // The marathon session and the prompt length lead when they are remarkable.
+  if (ls.prompts >= 40) add(10 + ls.prompts / 10_000, comma(ls.prompts) + " prompts", "in one single session (" + comma(ls.replies) + " replies). touch grass.");
+  if (w.prompts > 20 && w.avgPromptWords >= 120) add(9 + w.avgPromptWords / 10_000, comma(w.avgPromptWords) + " words", "per prompt on average. that's an essay, not a prompt.");
+  else if (w.prompts > 100 && w.avgPromptWords > 0 && w.avgPromptWords < 12) add(9 + 1 / w.avgPromptWords, w.avgPromptWords + (w.avgPromptWords === 1 ? " word" : " words"), 'per prompt on average. "fix it" is not a spec.');
+  add(w.prompts > 0 ? w.agentPrompts / w.prompts / 0.05 : 0, comma(w.agentPrompts), "prompts your agents sent each other. you're middle management.");
+  add(v.apologies / 40, compact(v.apologies) + "×", "your ai apologized to you.");
   add(v.absolutelyRight / 20, compact(v.absolutelyRight) + "×", 'your ai told you "you\'re absolutely right." you were not.');
+  if (w.wordsRead >= 10_000) add(w.wordsRead / 1e7, compact(w.wordsRead) + " words", "your ai wrote back to you. you read maybe a tenth.");
+  add(w.weekendPct / 25, w.weekendPct + "%", "of your prompts happened on weekends.");
+  add(v.caps / 10, compact(v.caps) + "×", "you yelled in all caps.");
+  add(w.code.removed > 0 ? w.code.removed / Math.max(1, w.code.added) / 0.6 : 0, compact(w.code.removed), "lines your agents deleted. some of them were yours.");
+  if (w.prompts > 200 && v.please === 0) add(2, "0", "times you said please. when the robots take over, you go first.");
   add(v.broken / 15, compact(v.broken) + "×", 'you told your ai some version of "still not working."');
   add(v.swears / 25, compact(v.swears) + "×", "you swore at a computer. it did not care.");
-  add(v.caps / 10, compact(v.caps) + "×", "you yelled at it in all caps.");
-  add(w.lateNightPct / 15, w.lateNightPct + "%", "of your prompts came after midnight. go to bed.");
   add(w.cost / 5000, money(w.cost), "is roughly what this would cost at api prices. your landlord would like a word.");
-  if (w.prompts > 100 && w.avgPromptWords > 0 && w.avgPromptWords < 12) add(12 / w.avgPromptWords, w.avgPromptWords + " words", 'was your average prompt. "fix it" is not a spec.');
-  if (w.prompts > 200 && v.please === 0) add(2, "0", "times you said please. when the robots take over, you go first.");
-  else if (w.prompts > 200) add(w.prompts / Math.max(1, v.please) / 80, compact(v.please), "pleases in " + compact(w.prompts) + " prompts. noted.");
-  add(w.prompts > 0 ? w.agentPrompts / w.prompts : 0, compact(w.agentPrompts), "messages your agents sent each other. you're middle management now.");
+  add(w.lateNightPct / 15, w.lateNightPct + "%", "of your prompts came after midnight. go to bed.");
   add(w.busiestDay.count / 250, compact(w.busiestDay.count), "prompts on " + dayLabel(w.year, w.busiestDay.index) + ". what happened.");
-  if (w.longestStreak.days >= 7) add(w.longestStreak.days / 30, w.longestStreak.days + " days", "in a row. touch grass.");
-  add(w.code.removed > 0 ? w.code.removed / Math.max(1, w.code.added) / 0.6 : 0, compact(w.code.removed), "lines your agents deleted. some of them were yours.");
-  return r.sort((a, b) => b.score - a.score || a.line.localeCompare(b.line)).slice(0, 3).map(({ stat, line }) => ({ stat, line }));
+  const byScore = (a: Finding, b: Finding): number => b.score - a.score || a.line.localeCompare(b.line);
+  return [...out.filter((f) => f.fresh).sort(byScore), ...out.filter((f) => !f.fresh).sort(byScore)];
+}
+
+export function pickRoasts(w: Base): Roast[] {
+  return ranked(w).slice(0, ROASTS).map(({ stat, line }) => ({ stat, line }));
+}
+
+/**
+ * The roasts the card shows: saved roasts that repeat no other card's stat, topped up with fresh findings,
+ * and only then the repeats, so an older wrapped.json still reads as new.
+ */
+export function freshRoasts(w: Base & { roasts: readonly Roast[] }): Roast[] {
+  const seen = seenStats(w);
+  const out: Roast[] = [];
+  const keys = new Set<string>();
+  const take = (r: Roast) => {
+    if (out.length >= ROASTS || keys.has(statKey(r.stat))) return;
+    keys.add(statKey(r.stat));
+    out.push({ stat: r.stat, line: r.line });
+  };
+  const unseen = (r: Roast): boolean => !seen.has(statKey(r.stat));
+  w.roasts.filter(unseen).forEach(take);
+  ranked(w).filter((f) => f.fresh).forEach(take);
+  w.roasts.forEach(take);
+  return out;
 }

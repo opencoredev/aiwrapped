@@ -21,7 +21,12 @@ npx aiwrapped scan                       # see what's on this machine
 npx aiwrapped --roast --name you --open  # make the cards
 ```
 
-Cards, a square total for X, a `share.txt` post, a `wrapped.json` with the numbers, and an `index.html` story viewer land in `./aiwrapped-<year>`.
+Everything lands in `./aiwrapped-<year>`:
+
+- the story cards as PNGs, plus square cards for X
+- `index.html`, an animated story you open in a browser. It plays like a stories feed: numbers count up, charts draw in, hold to pause, tap or use the arrow keys to skip. From there you can save any card, grab the square cards for X from the card grid, copy the post, or export a video. It works offline.
+- `wrapped.mp4`, an 18-second vertical video of the best cards, made when [ffmpeg](https://ffmpeg.org) is installed. Pass `--no-video` to skip it.
+- `share.txt`, a post ready to paste, and `wrapped.json` with the numbers
 
 Use more than one computer? Run it on each, copy the `wrapped.json` files to one place, and merge them:
 
@@ -59,9 +64,9 @@ That copies only the chat logs aiwrapped reads (Claude Code's `projects` and Cod
 
 ## The cards
 
-Cover, the receipts (days, tokens, cost at API list prices), your year as a punch card, prompts and words typed, peak hour, tool and account split, top models, lines of code your agents wrote, the vibe check, top projects, your classification, an optional roast, and a one-sheet summary.
+Cover, the receipts (sessions, tokens, cost at API list prices), your active days with your peak day and busiest weekday, prompts and words typed, peak hour, tool split, top models, lines of code your agents wrote, the vibe check, top projects, your class, an optional roast, and a one-sheet summary.
 
-`--hide-projects` keeps project names off the cards. `--roast` adds the incident report.
+`--hide-projects` keeps project names off the cards. `--roast` adds an off-the-record roast built from stats no other card shows. `--no-video` skips `wrapped.mp4`.
 
 ## How the numbers work
 
@@ -74,14 +79,16 @@ Cover, the receipts (days, tokens, cost at API list prices), your year as a punc
 
 ## Privacy
 
-The CLI runs locally in Node and makes no network requests. The viewer is a single offline HTML file with a Content-Security-Policy that blocks all network access. Prompt text never leaves the parser: only counts are kept, and account emails are masked in `scan` output.
+The CLI runs locally in Node and makes no network requests. `wrapped.mp4` is made by your own ffmpeg, also locally. The viewer is a single offline HTML file with a Content-Security-Policy that blocks all network access, and its video export records in the browser. Prompt text never leaves the parser: only counts are kept, and account emails are masked in `scan` output.
 
 If you run it through an agent, the agent sees what the CLI prints (the source list and the share text), the same as any other command it runs for you. Run `npx aiwrapped` yourself if you'd rather it didn't.
 
 ## Requirements
 
-Node 22.13 or newer.
+Node 22.13 or newer. ffmpeg is optional, for `wrapped.mp4`.
 
 ## License
 
-MIT. Fonts (Big Shoulders Display, Instrument Serif, JetBrains Mono) are under the SIL Open Font License; see `assets/fonts`.
+MIT. The Inter and Inter Display fonts are under the SIL Open Font License; see `assets/fonts/OFL-Inter.txt`. The fallback emoji graphics in `assets/emoji/` are from [Twemoji](https://github.com/jdecked/twemoji) under CC-BY 4.0; see `assets/emoji/LICENSE-Twemoji.txt`.
+
+On macOS, aiwrapped draws the emoji from the Apple Color Emoji font already installed on your Mac, so no Apple artwork ships in this package. Set `AIWRAPPED_EMOJI_FONT=none` to use Twemoji instead, or point it at another emoji font file.

@@ -4,30 +4,56 @@ import { fileURLToPath } from "node:url";
 
 export const FONT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "assets", "fonts");
 
-export type FontKey = "display" | "bold" | "serif" | "mono" | "monoBold";
+/** A weight. The optical size (Inter for text, Inter Display for display) follows from the font size. */
+export type FontKey = "regular" | "medium" | "semibold" | "bold";
 
-interface FontDef { family: string; weight: number; style: "normal" | "italic"; file: string }
+export type Family = "Inter" | "Inter Display";
 
-export const FONTS: Record<FontKey, FontDef> = {
-  display: { family: "Big Shoulders Display", weight: 900, style: "normal", file: "BigShouldersDisplay-900.ttf" },
-  bold: { family: "Big Shoulders Display", weight: 700, style: "normal", file: "BigShouldersDisplay-700.ttf" },
-  serif: { family: "Instrument Serif", weight: 400, style: "italic", file: "InstrumentSerif-Italic.ttf" },
-  mono: { family: "JetBrains Mono", weight: 500, style: "normal", file: "JetBrainsMono-500.ttf" },
-  monoBold: { family: "JetBrains Mono", weight: 700, style: "normal", file: "JetBrainsMono-700.ttf" },
+export interface Face { family: Family; weight: 400 | 500 | 600 | 700; file: string }
+
+/** Sizes at or above this render in Inter Display, whose counters and spacing are tuned for large type. */
+export const DISPLAY_SIZE = 40;
+
+export const FAMILY: Family = "Inter";
+
+const TEXT: Record<FontKey, Face> = {
+  regular: { family: "Inter", weight: 400, file: "Inter-Regular.ttf" },
+  medium: { family: "Inter", weight: 500, file: "Inter-Medium.ttf" },
+  semibold: { family: "Inter", weight: 600, file: "Inter-SemiBold.ttf" },
+  // No text-size bold ships; small bold falls through to Inter Display Bold.
+  bold: { family: "Inter Display", weight: 700, file: "InterDisplay-Bold.ttf" },
 };
 
-export const fontFiles = (): string[] => [...new Set(Object.values(FONTS).map((f) => join(FONT_DIR, f.file)))];
+const DISPLAY: Record<FontKey, Face> = {
+  regular: { family: "Inter Display", weight: 400, file: "InterDisplay-Regular.ttf" },
+  medium: { family: "Inter Display", weight: 500, file: "InterDisplay-Medium.ttf" },
+  semibold: { family: "Inter Display", weight: 600, file: "InterDisplay-SemiBold.ttf" },
+  bold: { family: "Inter Display", weight: 700, file: "InterDisplay-Bold.ttf" },
+};
 
-interface Metrics { upm: number; advance: (cp: number) => number }
+export const face = (font: FontKey, size: number): Face => (size >= DISPLAY_SIZE ? DISPLAY : TEXT)[font];
+
+/** Every bundled face, text and display. */
+export const FACES: readonly Face[] = [...new Set([...Object.values(TEXT), ...Object.values(DISPLAY)])];
+
+export const fontFiles = (): string[] => [...new Set([...Object.values(TEXT), ...Object.values(DISPLAY)].map((f) => join(FONT_DIR, f.file)))];
+
+/** `glyph` returns 0 (.notdef) for a code point the font does not map. */
+interface Metrics { upm: number; glyph: (cp: number) => number; advance: (cp: number) => number }
 
 function parse(buf: Buffer): Metrics {
   const tables = new Map<string, number>();
   const n = buf.readUInt16BE(4);
   for (let i = 0; i < n; i++) tables.set(buf.toString("ascii", 12 + i * 16, 16 + i * 16), buf.readUInt32BE(20 + i * 16));
-  const head = tables.get("head")!;
-  const hhea = tables.get("hhea")!;
-  const hmtx = tables.get("hmtx")!;
-  const cmap = tables.get("cmap")!;
+  const table = (tag: string): number => {
+    const off = tables.get(tag);
+    if (off === undefined) throw new Error("font is missing its " + tag + " table");
+    return off;
+  };
+  const head = table("head");
+  const hhea = table("hhea");
+  const hmtx = table("hmtx");
+  const cmap = table("cmap");
   const upm = buf.readUInt16BE(head + 18);
   const numH = buf.readUInt16BE(hhea + 34);
   let sub = -1;
@@ -39,6 +65,7 @@ function parse(buf: Buffer): Metrics {
       break;
     }
   }
+  if (sub < 0) throw new Error("font has no format 4 Unicode cmap");
   const segX2 = buf.readUInt16BE(sub + 6);
   const ends = sub + 14;
   const starts = ends + segX2 + 2;
@@ -60,6 +87,7 @@ function parse(buf: Buffer): Metrics {
   const cache = new Map<number, number>();
   return {
     upm,
+    glyph,
     advance: (cp) => {
       let a = cache.get(cp);
       if (a === undefined) {
@@ -71,30 +99,46 @@ function parse(buf: Buffer): Metrics {
   };
 }
 
-const loaded = new Map<FontKey, Metrics>();
+const loaded = new Map<string, Metrics>();
 
-const metrics = (key: FontKey): Metrics => {
-  let m = loaded.get(key);
+const metrics = (file: string): Metrics => {
+  let m = loaded.get(file);
   if (!m) {
-    m = parse(readFileSync(join(FONT_DIR, FONTS[key].file)));
-    loaded.set(key, m);
+    m = parse(readFileSync(join(FONT_DIR, file)));
+    loaded.set(file, m);
   }
   return m;
 };
 
+/** Advance width in pixels. Kerning is left out, so this runs a few pixels wide on long display lines. */
 export function measure(text: string, font: FontKey, size: number, tracking = 0): number {
-  const m = metrics(font);
-  let units = 0;
+  const m = metrics(face(font, size).file);
+  let ems = 0;
   let count = 0;
   for (const ch of text) {
-    units += m.advance(ch.codePointAt(0) ?? 32);
+    ems += m.advance(ch.codePointAt(0) ?? 32) / m.upm;
     count++;
   }
-  return (units / m.upm) * size + tracking * size * Math.max(0, count - 1);
+  return ems * size + tracking * size * Math.max(0, count - 1);
 }
 
-export const fit = (text: string, font: FontKey, maxWidth: number, maxSize: number, tracking = 0): number =>
-  Math.floor(Math.min(maxSize, (maxSize * maxWidth) / Math.max(1, measure(text, font, maxSize, tracking))));
+/** True when both optical sizes of the weight have a real glyph for every character. */
+export function covers(text: string, font: FontKey): boolean {
+  const files = [TEXT[font].file, DISPLAY[font].file];
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 32;
+    if (files.some((f) => metrics(f).glyph(cp) === 0)) return false;
+  }
+  return true;
+}
+
+/** The largest size, up to `maxSize`, at which `text` fits `maxWidth`. */
+export function fit(text: string, font: FontKey, maxWidth: number, maxSize: number, tracking = 0): number {
+  let size = Math.floor(Math.min(maxSize, (maxSize * maxWidth) / Math.max(1, measure(text, font, maxSize, tracking))));
+  // Crossing the optical-size threshold swaps fonts, so step down until the chosen face fits too.
+  while (size > 1 && measure(text, font, size, tracking) > maxWidth) size--;
+  return size;
+}
 
 function splitLong(word: string, font: FontKey, size: number, maxWidth: number): string[] {
   if (measure(word, font, size) <= maxWidth) return [word];
@@ -121,12 +165,12 @@ function splitLong(word: string, font: FontKey, size: number, maxWidth: number):
   });
 }
 
-export function wrap(text: string, font: FontKey, size: number, maxWidth: number): string[] {
+export function wrap(text: string, font: FontKey, size: number, maxWidth: number, tracking = 0): string[] {
   const lines: string[] = [];
   let cur = "";
   for (const word of text.split(/\s+/).filter(Boolean).flatMap((w) => splitLong(w, font, size, maxWidth))) {
     const next = cur ? cur + " " + word : word;
-    if (cur && measure(next, font, size) > maxWidth) {
+    if (cur && measure(next, font, size, tracking) > maxWidth) {
       lines.push(cur);
       cur = word;
     } else cur = next;

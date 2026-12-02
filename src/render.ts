@@ -1,12 +1,17 @@
-import { Resvg } from "@resvg/resvg-js";
-import { fontFiles } from "./cards/fonts.js";
+import { Resvg, type RenderedImage } from "@resvg/resvg-js";
+import { FAMILY, fontFiles } from "./cards/fonts.js";
 
-export function toPng(svg: string): Buffer {
+/** Rasterizes a card SVG with only the bundled fonts, so output never depends on the machine. */
+export function rasterize(svg: string): RenderedImage {
   const r = new Resvg(svg, {
-    font: { fontFiles: fontFiles(), loadSystemFonts: false, defaultFontFamily: "JetBrains Mono" },
+    font: { fontFiles: fontFiles(), loadSystemFonts: false, defaultFontFamily: FAMILY },
     fitTo: { mode: "original" },
     shapeRendering: 2,
     textRendering: 2,
   });
-  return Buffer.from(r.render().asPng());
+  return r.render();
+}
+
+export function toPng(svg: string): Buffer {
+  return Buffer.from(rasterize(svg).asPng());
 }

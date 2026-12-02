@@ -52,6 +52,11 @@ export interface Wrapped {
   roasts: Roast[];
 }
 
+/** Parent folders that hold projects rather than being one: a cwd of ~/projects names no project. */
+const GENERIC_FOLDER = /^(projects?|code|repos?|workspaces?|work|src|dev|desktop|downloads|documents|home|users)$/i;
+
+export const isGenericFolder = (name: string): boolean => GENERIC_FOLDER.test(name);
+
 export function cleanProject(name: string): string | null {
   const n = name
     .replace(/^\d{4}-\d{2}-\d{2}[-_]?/, "")
@@ -59,7 +64,7 @@ export function cleanProject(name: string): string | null {
     .replace(/[-_]?[0-9a-f]{6,}(?=$)/i, "")
     .replace(/^(t3|tmp|temp|scratch|worktree|wt)$/i, "")
     .replace(/^https?-.*/i, "");
-  if (n.length < 2 || /^[0-9a-f-]+$/i.test(n) || n === basenameOfHome) return null;
+  if (n.length < 2 || /^[0-9a-f-]+$/i.test(n) || n === basenameOfHome || isGenericFolder(n)) return null;
   return n.length > 40 ? n.slice(0, 40) : n;
 }
 

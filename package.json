@@ -18,7 +18,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --maxWorkers=4 --testTimeout=60000",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "check-package": "node scripts/check-package.mjs"
   },
   "keywords": [
     "wrapped",
@@ -29,9 +30,16 @@
     "year-in-review"
   ],
   "license": "MIT",
+  "homepage": "https://github.com/opencoredev/aiwrapped#readme",
+  "bugs": {
+    "url": "https://github.com/opencoredev/aiwrapped/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/opencoredev/aiwrapped.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
