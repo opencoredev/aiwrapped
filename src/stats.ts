@@ -109,7 +109,7 @@ export function sourceLabels(sources: { id: string; tool: ToolKind }[]): Map<str
 export const accountKey = (tool: ToolKind, email: string | undefined): string =>
   tool + ":" + (email ? createHash("sha256").update("aiwrapped-account\0" + tool + "\0" + email.toLowerCase()).digest("hex").slice(0, 12) : "?");
 
-export const ACCOUNT_KEY = /^(claude-code|codex|cursor|chatgpt|claude-ai):([0-9a-f]{12}|\?)$/;
+export const ACCOUNT_KEY = /^(claude-code|codex|cursor|chatgpt|claude-ai|vibe):([0-9a-f]{12}|\?)$/;
 
 export function accountCountOf(keys: string[]): number {
   const known = new Set(keys.filter((k) => !k.endsWith(":?")));

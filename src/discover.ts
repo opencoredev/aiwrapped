@@ -7,9 +7,10 @@ import { claudeCodeFiles, claudeReplies, flushClaudeReplies, readClaudeCode } fr
 import { codexCopies, codexFiles, flushCodex, readCodex } from "./sources/codex.js";
 import { cursorChats, flushCursorChats, probeCursor, readCursor } from "./sources/cursor.js";
 import { loadExport, readExport, type ExportBundle } from "./sources/exports.js";
+import { vibeAccount, vibeSessions, vibeUnifiedDir, readVibe } from "./sources/vibe.js";
 import type { Source, ToolKind } from "./types.js";
 
-export interface Overrides { claudeDirs: string[]; codexDirs: string[]; cursorDbs: string[]; imports: string[]; homes: string[] }
+export interface Overrides { claudeDirs: string[]; codexDirs: string[]; cursorDbs: string[]; vibeDirs: string[]; imports: string[]; homes: string[] }
 
 const tilde = (p: string): string => {
   const h = homedir();
@@ -118,6 +119,22 @@ export async function discover(o: Overrides): Promise<Discovered> {
     if (probe.chats === 0) continue;
     sources.push({ id: nextId("cursor"), tool: "cursor", account: tilde(db), path: db, files: probe.chats, lastActive: await newestMtime([db]) });
   }
+  const vibeBases = uniq([
+    ...(process.env.VIBE_HOME ? [process.env.VIBE_HOME] : []),
+    ...roots.map((r) => join(r, ".vibe")),
+    ...o.vibeDirs,
+  ]);
+  const vibeUnifieds: string[] = [];
+  for (const base of vibeBases) {
+    const unified = await vibeUnifiedDir(base);
+    if (unified) vibeUnifieds.push(unified);
+  }
+  for (const unified of uniq(vibeUnifieds)) {
+    const sessions = await vibeSessions(unified);
+    if (sessions.length === 0) continue;
+    const account = await vibeAccount(unified);
+    sources.push({ id: nextId("vibe"), tool: "vibe", account: account ?? tilde(unified), path: unified, files: sessions.length, lastActive: await newestMtime(sessions.map((s) => join(s, "journal"))) });
+  }
   for (const file of o.imports) {
     const bundle = await loadExport(resolve(file));
     const id = nextId(bundle.tool);
@@ -140,6 +157,7 @@ export async function collect(sources: Source[], bundles: Map<string, ExportBund
     if (s.tool === "claude-code") await readClaudeCode(s, c, tick, claude);
     else if (s.tool === "codex") await readCodex(s, c, tick, codex);
     else if (s.tool === "cursor") await readCursor(s, c, tick, cursor);
+    else if (s.tool === "vibe") await readVibe(s, c, tick);
     else {
       const b = bundles.get(s.id);
       if (b) readExport(s, b, c, tick);
