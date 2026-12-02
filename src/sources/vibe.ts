@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Collector } from "../collector.js";
-import { arr, exists, forEachLine, obj, parseJson, pool, str, time } from "../fsutil.js";
+import { arr, exists, forEachLine, num, obj, parseJson, pool, str, time } from "../fsutil.js";
 import { analyze, isAgentSent, isInjected, lineCount, projectName } from "../text.js";
 import type { Source } from "../types.js";
 
@@ -77,12 +77,13 @@ const count = (v: unknown): number | null => (typeof v === "number" && Number.is
 
 interface Totals { input: number; cached: number; output: number; cacheWrite: number }
 
-/** Cumulative per-session token totals in completion results become per-call deltas. */
-function readJournal(file: string, meta: Meta, c: Collector, source: Source, lastTs: { v: number }): Promise<void> {
-  let prev: Totals = { input: 0, cached: 0, output: 0, cacheWrite: 0 };
+interface SessionState { prev: Totals; lastTs: number }
+
+/** Cumulative per-session token totals in completion results become per-call deltas. Totals span the whole session, so prev/lastTs live across journal files. */
+function readJournal(file: string, session: string, meta: Meta, c: Collector, source: Source, st: SessionState): Promise<void> {
   const noteTs = (v: unknown) => {
     const t = time(v);
-    if (Number.isFinite(t)) lastTs.v = lastTs.v === 0 ? t : Math.max(lastTs.v, t);
+    if (Number.isFinite(t)) st.lastTs = st.lastTs === 0 ? t : Math.max(st.lastTs, t);
   };
   return forEachLine(file, (line) => {
     const r = obj(parseJson(line));
@@ -99,27 +100,29 @@ function readJournal(file: string, meta: Meta, c: Collector, source: Source, las
     if (r.type !== "action_result") return;
     const res = obj(p.result);
     if (res?.type !== "completion_succeeded") return;
+    const seq = num(r.sequence);
+    if (seq > 0 && !c.once(session + ":u:" + seq)) return;
     const u = obj(obj(res.result)?.usage);
     const input = count(u?.input_tokens);
     const output = count(u?.output_tokens);
     if (input === null || output === null) return;
     const cached = count(u?.cached_input_tokens);
     const cacheWrite = count(u?.cache_write_tokens);
-    if (input < prev.input || output < prev.output) prev = { input: 0, cached: 0, output: 0, cacheWrite: 0 };
+    let prev = st.prev;
+    if (input < prev.input || output < prev.output) st.prev = prev = { input: 0, cached: 0, output: 0, cacheWrite: 0 };
     const now: Totals = { input, output, cached: cached ?? prev.cached, cacheWrite: cacheWrite ?? prev.cacheWrite };
     const dIn = now.input - prev.input;
     const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
     const dWrite = Math.max(0, now.cacheWrite - prev.cacheWrite);
-    const ts = lastTs.v || meta.start;
+    const ts = st.lastTs || meta.start;
     c.addUsage(source, { ts, model: meta.model ?? "unknown", input: dIn - dCached, output: now.output - prev.output, cacheRead: dCached, cacheWrite: dWrite });
-    prev = now;
+    st.prev = now;
   }).catch(() => {});
 }
 
 async function readSession(dir: string, c: Collector, source: Source, family: Family): Promise<void> {
   const session = basename(dir);
   const meta = await readMeta(dir, session, family);
-  const seen = new Set<string>();
   const chunks = (await readdir(join(dir, "chunks")).catch(() => [] as string[])).filter((n) => n.endsWith(".json")).sort();
   for (const chunk of chunks) {
     let entries: unknown[];
@@ -132,8 +135,7 @@ async function readSession(dir: string, c: Collector, source: Source, family: Fa
       const e = obj(raw);
       if (!e) continue;
       const id = str(e.id);
-      if (id && !seen.has(id)) seen.add(id);
-      else if (id) continue;
+      if (id && !c.once(session + ":" + id)) continue;
       const ts = time(e.createdAt);
       if (e.type === "message") {
         const text = entryText(e.content);
@@ -158,8 +160,8 @@ async function readSession(dir: string, c: Collector, source: Source, family: Fa
     }
   }
   const journals = (await readdir(join(dir, "journal")).catch(() => [] as string[])).filter((n) => n.endsWith(".jsonl")).sort();
-  const lastTs = { v: 0 };
-  for (const j of journals) await readJournal(join(dir, "journal", j), meta, c, source, lastTs);
+  const st: SessionState = { prev: { input: 0, cached: 0, output: 0, cacheWrite: 0 }, lastTs: 0 };
+  for (const j of journals) await readJournal(join(dir, "journal", j), session, meta, c, source, st);
 }
 
 export async function readVibe(source: Source, c: Collector, onFile: () => void): Promise<void> {

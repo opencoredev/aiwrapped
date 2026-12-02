@@ -119,18 +119,21 @@ export async function discover(o: Overrides): Promise<Discovered> {
     if (probe.chats === 0) continue;
     sources.push({ id: nextId("cursor"), tool: "cursor", account: tilde(db), path: db, files: probe.chats, lastActive: await newestMtime([db]) });
   }
-  const vibe = uniq([
+  const vibeBases = uniq([
     ...(process.env.VIBE_HOME ? [process.env.VIBE_HOME] : []),
     ...roots.map((r) => join(r, ".vibe")),
     ...o.vibeDirs,
   ]);
-  for (const base of vibe) {
+  const vibeUnifieds: string[] = [];
+  for (const base of vibeBases) {
     const unified = await vibeUnifiedDir(base);
-    if (!unified) continue;
+    if (unified) vibeUnifieds.push(unified);
+  }
+  for (const unified of uniq(vibeUnifieds)) {
     const sessions = await vibeSessions(unified);
     if (sessions.length === 0) continue;
     const account = await vibeAccount(unified);
-    sources.push({ id: nextId("vibe"), tool: "vibe", account: account ?? tilde(base), path: unified, files: sessions.length, lastActive: await newestMtime(sessions.map((s) => join(s, "journal"))) });
+    sources.push({ id: nextId("vibe"), tool: "vibe", account: account ?? tilde(unified), path: unified, files: sessions.length, lastActive: await newestMtime(sessions.map((s) => join(s, "journal"))) });
   }
   for (const file of o.imports) {
     const bundle = await loadExport(resolve(file));

@@ -132,6 +132,10 @@ beforeAll(() => {
     { sequence: 2, type: "action_result", payload: { result: { type: "completion_succeeded", result: { usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100, cache_write_tokens: 0 } } } } },
     { sequence: 3, type: "action_result", payload: { result: { type: "completion_succeeded", result: { usage: { input_tokens: 1500, cached_input_tokens: 1000, output_tokens: 150, cache_write_tokens: 20 } } } } },
   ]);
+  // A second journal file continues the same cumulative totals: deltas must not restart.
+  writeFileSync(join(home, ".vibe", "logs", "session", "unified", "vibe-1", "journal", "0000000000000002.jsonl"), jsonl([
+    { sequence: 4, type: "action_result", payload: { result: { type: "completion_succeeded", result: { usage: { input_tokens: 2000, cached_input_tokens: 1200, output_tokens: 200, cache_write_tokens: 30 } } } } },
+  ]));
   vibeSession("child-vibe", false, [
     vb("rs-c1", "user", "subagent task", "2026-04-02T11:00:00Z"),
   ], []);
@@ -233,11 +237,25 @@ describe("parsing", () => {
     expect(w.prompts).toBe(1);
     expect(w.agentPrompts).toBe(1);
     expect(w.replies).toBe(1);
-    expect(w.tokens).toMatchObject({ input: 500, output: 150, cacheRead: 1000, cacheWrite: 20 });
+    expect(w.tokens).toMatchObject({ input: 800, output: 200, cacheRead: 1200, cacheWrite: 30 });
     expect(w.code).toEqual({ added: 6, removed: 2, toolCalls: 3, shell: 1 });
     expect(w.vibes).toMatchObject({ please: 1 });
     expect(w.models[0]?.label).toBe("mistral-large-4-0");
     expect(w.projects).toEqual([{ name: "vibe-app", prompts: 1 }]);
+  });
+  it("counts a vibe session copied into a second home once", async () => {
+    const copy = join(root, "vibe-copy");
+    mkdirSync(copy, { recursive: true });
+    execFileSync("cp", ["-r", join(home, ".vibe"), join(copy, ".vibe")]);
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [join(copy, ".vibe")], imports: [], homes: [] });
+    const vibe = found.sources.filter((s) => s.tool === "vibe");
+    expect(vibe.length).toBe(2);
+    const c = new Collector(window);
+    await collect(vibe, found.bundles, c, () => {});
+    const w = computeStats(c, vibe, { year: 2026, timeZone: TZ, name: "tester", roast: false, now: Date.parse("2026-12-01T00:00:00Z") });
+    expect([w.prompts, w.agentPrompts, w.replies]).toEqual([1, 1, 1]);
+    expect(w.tokens).toMatchObject({ input: 800, output: 200, cacheRead: 1200, cacheWrite: 30 });
+    expect(w.code).toEqual({ added: 6, removed: 2, toolCalls: 3, shell: 1 });
   });
   it("reads cursor, chatgpt and claude exports", async () => {
     const { w } = await run(["cursor", "chatgpt", "claude-ai"]);
