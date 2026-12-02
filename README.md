@@ -43,8 +43,9 @@ npx aiwrap merge laptop/wrapped.json desktop/wrapped.json --open
 | Cursor | `state.vscdb` in Cursor's global storage | composer chats and token counts |
 | ChatGPT | the data export zip (Settings, Data controls, Export) | `--import chatgpt-export.zip` |
 | Claude.ai | the data export zip (Settings, Privacy, Export data) | `--import claude-export.zip` |
+| Mistral Vibe | `~/.vibe/logs/session/unified`, `VIBE_HOME` | sessions, token counts, models, tool calls and file edits |
 
-Add extra locations with `--claude-dir`, `--codex-dir`, `--cursor-db` and `--import`, each repeatable.
+Add extra locations with `--claude-dir`, `--codex-dir`, `--cursor-db`, `--vibe-dir` and `--import`, each repeatable.
 
 ### Several machines
 

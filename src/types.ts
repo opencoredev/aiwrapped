@@ -1,4 +1,4 @@
-export type ToolKind = "claude-code" | "codex" | "cursor" | "chatgpt" | "claude-ai";
+export type ToolKind = "claude-code" | "codex" | "cursor" | "chatgpt" | "claude-ai" | "vibe";
 
 export const TOOL_LABEL: Record<ToolKind, string> = {
   "claude-code": "claude code",
@@ -6,6 +6,7 @@ export const TOOL_LABEL: Record<ToolKind, string> = {
   cursor: "cursor",
   chatgpt: "chatgpt",
   "claude-ai": "claude",
+  vibe: "mistral vibe",
 };
 
 export interface Source {
