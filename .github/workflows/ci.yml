@@ -5,8 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+# A newer push to a PR cancels its older run. Each push to main gets its own group, so no main
+# commit's run is dropped from the queue.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 jobs:
   test:
