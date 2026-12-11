@@ -3,18 +3,28 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
+# A newer push to a PR cancels its older run. Each push to main gets its own group, so no main
+# commit's run is dropped from the queue.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
-    runs-on: [self-hosted, aiwrapped]
+    # Fork PRs fall back to a GitHub-hosted runner so outside PRs don't use Instabox credits.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm build
-      - run: pnpm test
+      # The tests point HOME at a fixture folder; the runner image's XDG_CONFIG_HOME would
+      # otherwise send Cursor discovery to the real ~/.config.
+      - run: env -u XDG_CONFIG_HOME pnpm test
       - run: node dist/cli.js demo --out demo-out && test -f demo-out/index.html
