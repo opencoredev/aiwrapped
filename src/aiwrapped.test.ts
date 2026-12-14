@@ -419,6 +419,25 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir("cx-cache", [tc({ input_tokens: 1000, cached_input_tokens: 100, output_tokens: 50 }, "2026-10-06T10:00:01Z"), tc({ input_tokens: 1100, cached_input_tokens: 50, output_tokens: 52 }, "2026-10-06T10:00:02Z")])), c, () => {});
     expect(c.usage.reduce((a, u) => a + u.input + u.cacheRead + u.output, 0)).toBe(2202);
   });
+  it("counts each codex call from last_token_usage when the running total dips", async () => {
+    const tc = (total: number, last: number, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: total, cached_input_tokens: total - 1000, output_tokens: 10 }, last_token_usage: { input_tokens: last, cached_input_tokens: last - 1000, output_tokens: 10 } } } });
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-dip", [
+      tc(200_000_000, 60_000, "2026-10-06T10:00:01Z"),
+      tc(199_900_000, 61_000, "2026-10-06T10:00:02Z"),
+      tc(200_060_000, 62_000, "2026-10-06T10:00:03Z"),
+      tc(199_960_000, 63_000, "2026-10-06T10:00:04Z"),
+    ])), c, () => {});
+    expect(c.usage.reduce((a, u) => a + u.input + u.cacheRead, 0)).toBe(246_000);
+    expect(c.usage.reduce((a, u) => a + u.input, 0)).toBe(4000);
+    expect(c.usage.reduce((a, u) => a + u.output, 0)).toBe(40);
+  });
+  it("does not count a codex token_count repeated for a rate-limit update", async () => {
+    const tc = (total: number, ts: string) => ({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: total, output_tokens: 5 * (total / 100) }, last_token_usage: { input_tokens: 100, output_tokens: 5 } } } });
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-repeat", [tc(100, "2026-10-06T10:00:01Z"), tc(100, "2026-10-06T10:00:02Z"), tc(200, "2026-10-06T10:00:03Z")])), c, () => {});
+    expect(c.usage.reduce((a, u) => a + u.input + u.output, 0)).toBe(210);
+  });
   it("counts one session split across two claude homes once", async () => {
     const row = (uuid: string, ts: string) => ({ type: "user", uuid, sessionId: "split-session", timestamp: ts, message: { role: "user", content: "hello " + uuid } });
     writeClaude(join(root, "cc-sess-a"), "split-session", [row("sa", "2026-10-08T12:00:00Z")]);

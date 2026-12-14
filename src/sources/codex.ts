@@ -162,13 +162,23 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
           if (!isInjected(text)) seq.push({ kind: "event", ts, text });
         }
         if (p.type === "token_count") {
-          const raw = totals(obj(p.info)?.total_token_usage);
+          const info = obj(p.info);
+          const raw = totals(info?.total_token_usage);
           if (!raw) return;
+          // Codex writes token_count again with unchanged totals when only rate limits change; that is not a new call.
+          const repeat = raw.input === prev.input && raw.output === prev.output && (raw.cached ?? prev.cached) === prev.cached;
           if (raw.input < prev.input || raw.output < prev.output || (raw.cached !== null && raw.cached < prev.cached)) prev = { input: 0, cached: 0, output: 0 };
           const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
-          const dIn = now.input - prev.input;
-          const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
-          if (within) r.usage.push({ ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
+          // last_token_usage is the call itself. Running totals can dip and climb again within one session, so their
+          // difference is only a fallback for rollouts written before last_token_usage existed.
+          const last = totals(info?.last_token_usage);
+          const used: Totals = repeat
+            ? { input: 0, cached: 0, output: 0 }
+            : last
+              ? { input: last.input, cached: last.cached ?? 0, output: last.output }
+              : { input: now.input - prev.input, cached: Math.max(0, now.cached - prev.cached), output: now.output - prev.output };
+          const cacheRead = Math.min(used.input, used.cached);
+          if (within) r.usage.push({ ts, model, input: used.input - cacheRead, cacheRead, cacheWrite: 0, output: used.output });
           prev = now;
         }
         return;
