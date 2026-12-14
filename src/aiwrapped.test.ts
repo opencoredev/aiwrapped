@@ -54,6 +54,7 @@ beforeAll(() => {
   process.env.HOME = home;
   delete process.env.CLAUDE_CONFIG_DIR;
   delete process.env.CODEX_HOME;
+  delete process.env.VIBE_HOME;
   const cwd = "/home/me/code/app";
   writeClaude(join(home, ".claude"), "s1", [
     { type: "user", uuid: "u1", sessionId: "s1", cwd, timestamp: "2026-03-01T15:00:00Z", message: { role: "user", content: "please fix the login bug, it's still not working wtf" } },
@@ -101,6 +102,44 @@ beforeAll(() => {
   put.run("bubbleId:c1:b2", JSON.stringify({ type: 2, text: "Done.", modelInfo: { modelName: "claude-4.5-sonnet" }, tokenCount: { inputTokens: 500, outputTokens: 20 } }));
   db.close();
 
+  const vibeSession = (id: string, withMeta: boolean, chunkEntries: unknown[], journalRows: unknown[]) => {
+    const dir = join(home, ".vibe", "logs", "session", "unified", id);
+    mkdirSync(join(dir, "chunks"), { recursive: true });
+    mkdirSync(join(dir, "journal"), { recursive: true });
+    if (withMeta) writeFileSync(join(dir, "meta.json"), JSON.stringify({
+      session_id: id,
+      parent_session_id: null,
+      start_time: "2026-04-02T10:00:00.000+00:00",
+      username: "thomas",
+      environment: { working_directory: "/home/me/code/vibe-app" },
+      config: { active_model: "mistral-large-4-0" },
+    }));
+    writeFileSync(join(dir, "chunks", "aaa.json"), JSON.stringify(chunkEntries));
+    writeFileSync(join(dir, "chunks", "bbb.json"), JSON.stringify(chunkEntries.slice(0, 1)));
+    writeFileSync(join(dir, "journal", "0000000000000001.jsonl"), jsonl(journalRows));
+  };
+  const vb = (id: string, role: string, text: string, ts: string) => ({ id, type: "message", role, source: role === "user" ? "turn_start" : "harness", createdAt: Date.parse(ts), content: [{ type: "text", text }] });
+  vibeSession("vibe-1", true, [
+    vb("rs-1", "user", "add a flag please", "2026-04-02T10:00:01Z"),
+    { id: "effect-1", type: "effect", createdAt: Date.parse("2026-04-02T10:00:03Z"), detail: { kind: "tool", toolName: "file_system.bash", input: { command: "ls" } } },
+    { id: "effect-2", type: "effect", createdAt: Date.parse("2026-04-02T10:00:04Z"), detail: { kind: "tool", toolName: "file_system.edit", input: { file_path: "a.ts", old_string: "a\nb", new_string: "a\nc\nd" } } },
+    { id: "effect-3", type: "effect", createdAt: Date.parse("2026-04-02T10:00:04Z"), detail: { kind: "tool", toolName: "file_system.write_file", input: { path: "b.ts", content: "x\ny\nz\n" } } },
+    vb("assistant-1", "assistant", "done", "2026-04-02T10:00:05Z"),
+    vb("rs-2", "user", "<system-reminder>injected</system-reminder>", "2026-04-02T10:00:06Z"),
+    vb("rs-3", "user", "last year", "2025-12-31T12:00:00Z"),
+  ], [
+    { sequence: 1, type: "projection_delta", payload: { delta: [{ op: "append_entry", entry: { id: "rs-1", createdAt: Date.parse("2026-04-02T10:00:01Z") } }] } },
+    { sequence: 2, type: "action_result", payload: { result: { type: "completion_succeeded", result: { usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100, cache_write_tokens: 0 } } } } },
+    { sequence: 3, type: "action_result", payload: { result: { type: "completion_succeeded", result: { usage: { input_tokens: 1500, cached_input_tokens: 1000, output_tokens: 150, cache_write_tokens: 20 } } } } },
+  ]);
+  // A second journal file continues the same cumulative totals: deltas must not restart.
+  writeFileSync(join(home, ".vibe", "logs", "session", "unified", "vibe-1", "journal", "0000000000000002.jsonl"), jsonl([
+    { sequence: 4, type: "action_result", payload: { result: { type: "completion_succeeded", result: { usage: { input_tokens: 2000, cached_input_tokens: 1200, output_tokens: 200, cache_write_tokens: 30 } } } } },
+  ]));
+  vibeSession("child-vibe", false, [
+    vb("rs-c1", "user", "subagent task", "2026-04-02T11:00:00Z"),
+  ], []);
+
   const zip = zipSync({
     "conversations.json": strToU8(JSON.stringify([{ id: "g1", create_time: Date.parse("2026-06-10T18:00:00Z") / 1000, mapping: {
       a: { message: null },
@@ -134,7 +173,7 @@ const ffmpeg = (() => {
 })();
 
 async function run(ids?: string[]) {
-  const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [join(root, "chatgpt.zip"), join(root, "claude-export")], homes: [] });
+  const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [join(root, "chatgpt.zip"), join(root, "claude-export")], homes: [] });
   const sources = ids ? found.sources.filter((s) => ids.includes(s.id)) : found.sources;
   const c = new Collector(window);
   await collect(sources, found.bundles, c, () => {});
@@ -164,7 +203,7 @@ describe("text", () => {
 describe("discovery", () => {
   it("finds every tool and every account", async () => {
     const { found } = await run();
-    expect(found.sources.map((s) => s.id)).toEqual(["claude-code", "claude-code-2", "codex", "cursor", "chatgpt", "claude-ai"]);
+    expect(found.sources.map((s) => s.id)).toEqual(["claude-code", "claude-code-2", "codex", "cursor", "vibe", "chatgpt", "claude-ai"]);
     expect(found.sources.find((s) => s.id === "claude-code-2")?.account).toBe("me@work.dev");
     expect(found.sources.find((s) => s.id === "chatgpt")?.account).toBe("me@chat.dev");
   });
@@ -192,6 +231,31 @@ describe("parsing", () => {
     expect(w.tokens).toMatchObject({ input: 1000, cacheRead: 2000, output: 300 });
     expect(w.code).toMatchObject({ added: 4, removed: 2, shell: 2 });
     expect(w.models[0]?.label).toBe("gpt-5.1-codex");
+  });
+  it("reads vibe sessions, usage deltas, tools and edits once", async () => {
+    const { w } = await run(["vibe"]);
+    expect(w.prompts).toBe(1);
+    expect(w.agentPrompts).toBe(1);
+    expect(w.replies).toBe(1);
+    expect(w.tokens).toMatchObject({ input: 800, output: 200, cacheRead: 1200, cacheWrite: 30 });
+    expect(w.code).toEqual({ added: 6, removed: 2, toolCalls: 3, shell: 1 });
+    expect(w.vibes).toMatchObject({ please: 1 });
+    expect(w.models[0]?.label).toBe("mistral-large-4-0");
+    expect(w.projects).toEqual([{ name: "vibe-app", prompts: 1 }]);
+  });
+  it("counts a vibe session copied into a second home once", async () => {
+    const copy = join(root, "vibe-copy");
+    mkdirSync(copy, { recursive: true });
+    execFileSync("cp", ["-r", join(home, ".vibe"), join(copy, ".vibe")]);
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [join(copy, ".vibe")], imports: [], homes: [] });
+    const vibe = found.sources.filter((s) => s.tool === "vibe");
+    expect(vibe.length).toBe(2);
+    const c = new Collector(window);
+    await collect(vibe, found.bundles, c, () => {});
+    const w = computeStats(c, vibe, { year: 2026, timeZone: TZ, name: "tester", roast: false, now: Date.parse("2026-12-01T00:00:00Z") });
+    expect([w.prompts, w.agentPrompts, w.replies]).toEqual([1, 1, 1]);
+    expect(w.tokens).toMatchObject({ input: 800, output: 200, cacheRead: 1200, cacheWrite: 30 });
+    expect(w.code).toEqual({ added: 6, removed: 2, toolCalls: 3, shell: 1 });
   });
   it("reads cursor, chatgpt and claude exports", async () => {
     const { w } = await run(["cursor", "chatgpt", "claude-ai"]);
@@ -261,7 +325,7 @@ describe("second review", () => {
       mkdirSync(d, { recursive: true });
       writeFileSync(join(d, "rollout-x.jsonl"), jsonl(rows(extra)));
     }
-    const found = await discover({ claudeDirs: [], codexDirs: [join(root, "codex-a"), join(root, "codex-b")], cursorDbs: [], imports: [], homes: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: [join(root, "codex-a"), join(root, "codex-b")], cursorDbs: [], vibeDirs: [], imports: [], homes: [] });
     const sources = found.sources.filter((s) => s.path.includes("codex-"));
     const c = new Collector(window);
     await collect(sources, found.bundles, c, () => {});
@@ -439,7 +503,7 @@ describe("other machines", () => {
     writeClaude(join(other, ".claude-two"), "box-2", [row("b2", "2026-07-05T15:00:00Z")]);
     writeFileSync(join(other, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@work.dev" } }));
     writeFileSync(join(other, ".claude-two", ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@work.dev" } }));
-    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [other] });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [], homes: [other] });
     const mine = found.sources.filter((s) => s.path.startsWith(other));
     expect(mine.map((s) => s.account)).toEqual(["me@work.dev", "me@work.dev"]);
     const c = new Collector(window);
@@ -447,10 +511,10 @@ describe("other machines", () => {
     const w = computeStats(c, mine, { year: 2026, timeZone: TZ, name: null, roast: false, now: Date.parse("2026-11-26T12:00:00Z") });
     expect([w.prompts, w.months[6], w.accountCount]).toEqual([2, 2, 1]);
     writeFileSync(join(other, ".claude-two", ".claude.json"), JSON.stringify({ theme: "dark" }));
-    expect((await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [other] })).sources.filter((s) => s.path.startsWith(other)).map((s) => s.account)).toEqual(["me@work.dev", join(other, ".claude-two")]);
-    await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [join(root, "missing-box")] })).rejects.toThrow(/no folder/);
+    expect((await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [], homes: [other] })).sources.filter((s) => s.path.startsWith(other)).map((s) => s.account)).toEqual(["me@work.dev", join(other, ".claude-two")]);
+    await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [], homes: [join(root, "missing-box")] })).rejects.toThrow(/no folder/);
     writeFileSync(join(root, "backup.tar.gz"), "x");
-    await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [join(root, "backup.tar.gz")] })).rejects.toThrow(/no folder/);
+    await expect(discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [], homes: [join(root, "backup.tar.gz")] })).rejects.toThrow(/no folder/);
   });
   it("keeps account identity apart from path labels", async () => {
     const box = join(root, "archive@box.test");
@@ -459,7 +523,7 @@ describe("other machines", () => {
     writeClaude(join(box, ".claude-b"), "i2", [row("i2")]);
     writeFileSync(join(box, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "me@root.dev" } }));
     writeFileSync(join(box, ".claude", ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: " " } }));
-    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], imports: [], homes: [box] });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [], homes: [box] });
     const mine = found.sources.filter((s) => s.path.startsWith(box));
     expect(mine.map((s) => s.email)).toEqual(["me@root.dev", undefined]);
     const c = new Collector(window);
@@ -482,7 +546,7 @@ describe("other machines", () => {
     const old = make("cur-old", 2);
     const full = make("cur-full", 4);
     for (const order of [[old, full], [full, old]]) {
-      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, imports: [], homes: [] });
+      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, vibeDirs: [], imports: [], homes: [] });
       const mine = found.sources.filter((s) => order.includes(s.path));
       const c = new Collector(window);
       await collect(mine, found.bundles, c, () => {});
@@ -502,7 +566,7 @@ describe("other machines", () => {
     const at = "2026-10-09T16:00:00Z";
     const hollow = make("cur-hollow", { "composerData:h": { composerId: "h", createdAt: Date.parse(at), conversation: [], fullConversationHeadersOnly: ["1", "2", "3", "4", "5", "6"].map((b) => ({ bubbleId: "b" + b })) }, "bubbleId:h:b1": { type: 1, text: "go", createdAt: at }, "bubbleId:h:b2": { type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } } });
     const whole = make("cur-whole", { "composerData:h": { composerId: "h", createdAt: Date.parse(at), conversation: [{ type: 1, text: "go", createdAt: at }, { type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } }, { type: 1, text: "again", createdAt: at }, { type: 2, text: "ok", tokenCount: { inputTokens: 1000000, outputTokens: 0 } }] } });
-    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [hollow, whole], imports: [], homes: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: [hollow, whole], vibeDirs: [], imports: [], homes: [] });
     const mine = found.sources.filter((s) => s.path === hollow || s.path === whole);
     const c = new Collector(window);
     await collect(mine, found.bundles, c, () => {});
@@ -523,7 +587,7 @@ describe("other machines", () => {
     const big = make("cur-yr-big", [...prefix, ...turn(1, "2025-06-02T16:00:00Z"), ...turn(2, "2025-06-03T16:00:00Z")]);
     const resumed = make("cur-yr-resumed", [...prefix, ...turn(9, "2026-03-02T16:00:00Z")]);
     for (const order of [[big, resumed], [resumed, big]]) {
-      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, imports: [], homes: [] });
+      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, vibeDirs: [], imports: [], homes: [] });
       const mine = found.sources.filter((s) => order.includes(s.path));
       const c = new Collector(window);
       await collect(mine, found.bundles, c, () => {});
@@ -542,7 +606,7 @@ describe("other machines", () => {
     writeFileSync(join(other, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "b@x.dev" } }));
     writeClaude(copy, "d1", [row("d1", "2026-10-01T12:00:00Z")]);
     for (const order of [[copy, known, other], [known, other, copy]]) {
-      const found = await discover({ claudeDirs: order, codexDirs: [], cursorDbs: [], imports: [], homes: [] });
+      const found = await discover({ claudeDirs: order, codexDirs: [], cursorDbs: [], vibeDirs: [], imports: [], homes: [] });
       const mine = found.sources.filter((s) => order.includes(s.path));
       const c = new Collector(window);
       await collect(mine, found.bundles, c, () => {});
@@ -560,7 +624,7 @@ describe("other machines", () => {
       db.close();
       return join(dir, "state.vscdb");
     });
-    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: dbs, imports: [], homes: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: dbs, vibeDirs: [], imports: [], homes: [] });
     const mine = found.sources.filter((s) => dbs.includes(s.path));
     expect(mine).toHaveLength(2);
     const c = new Collector(window);
@@ -581,7 +645,7 @@ describe("copies of one session", () => {
   };
   const codexRows = (id: string, prompts: string[]) => [{ timestamp: prompts[0], type: "session_meta", payload: { id } }, ...prompts.map((ts, i) => ({ timestamp: ts, type: "event_msg", payload: { type: "user_message", message: "prompt " + i } }))];
   const collectCodex = async (dirs: string[], onProgress: () => void = () => {}) => {
-    const found = await discover({ claudeDirs: [], codexDirs: dirs, cursorDbs: [], imports: [], homes: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: dirs, cursorDbs: [], vibeDirs: [], imports: [], homes: [] });
     const mine = found.sources.filter((s) => dirs.includes(s.path));
     const c = new Collector(window);
     await collect(mine, found.bundles, c, onProgress);
@@ -707,7 +771,7 @@ describe("copies of one session", () => {
   });
   it("parses the next codex snapshot when the longest vanishes before it is parsed", async () => {
     const homes = snapshots("cx-gone-", "same-12");
-    const found = await discover({ claudeDirs: [], codexDirs: homes.map((h) => h.dir), cursorDbs: [], imports: [], homes: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: homes.map((h) => h.dir), cursorDbs: [], vibeDirs: [], imports: [], homes: [] });
     const mine = found.sources.filter((s) => homes.some((h) => h.dir === s.path));
     const c = new Collector(window);
     const copies = codexCopies();
@@ -738,7 +802,7 @@ describe("copies of one session", () => {
       "bubbleId:part:a4": { type: 2, text: "and this", tokenCount: { inputTokens: 800, outputTokens: 0 } },
     });
     for (const order of [[extraPrompt, moreReplies], [moreReplies, extraPrompt]]) {
-      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, imports: [], homes: [] });
+      const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: order, vibeDirs: [], imports: [], homes: [] });
       const mine = found.sources.filter((s) => order.includes(s.path));
       const c = new Collector(window);
       await collect(mine, found.bundles, c, () => {});
@@ -747,7 +811,7 @@ describe("copies of one session", () => {
     }
   });
   const cursorRun = async (dbs: string[]) => {
-    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: dbs, imports: [], homes: [] });
+    const found = await discover({ claudeDirs: [], codexDirs: [], cursorDbs: dbs, vibeDirs: [], imports: [], homes: [] });
     const mine = found.sources.filter((s) => dbs.includes(s.path));
     const c = new Collector(window);
     await collect(mine, found.bundles, c, () => {});

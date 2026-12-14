@@ -29,6 +29,7 @@ options
   --claude-dir <dir>    extra Claude Code config dir (CLAUDE_CONFIG_DIR); repeatable
   --codex-dir <dir>     extra Codex home (CODEX_HOME); repeatable
   --cursor-db <file>    extra Cursor state.vscdb; repeatable
+  --vibe-dir <dir>      extra Mistral Vibe home (~/.vibe or VIBE_HOME); repeatable
   --include <dir>       a copy of another machine's home folder (its .claude, .codex and Cursor data); repeatable
   --year <yyyy>         default: this year
   --tz <zone>           default: this machine's time zone
@@ -128,6 +129,7 @@ async function main(): Promise<void> {
       "claude-dir": { type: "string", multiple: true },
       "codex-dir": { type: "string", multiple: true },
       "cursor-db": { type: "string", multiple: true },
+      "vibe-dir": { type: "string", multiple: true },
       include: { type: "string", multiple: true },
       year: { type: "string" },
       tz: { type: "string" },
@@ -192,12 +194,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  const found = await discover({ claudeDirs: values["claude-dir"] ?? [], codexDirs: values["codex-dir"] ?? [], cursorDbs: values["cursor-db"] ?? [], imports: values.import ?? [], homes: values.include ?? [] });
+  const found = await discover({ claudeDirs: values["claude-dir"] ?? [], codexDirs: values["codex-dir"] ?? [], cursorDbs: values["cursor-db"] ?? [], vibeDirs: values["vibe-dir"] ?? [], imports: values.import ?? [], homes: values.include ?? [] });
   for (const warning of found.warnings) log(dim(warning));
   if (cmd === "scan") {
     if (values.json) return void console.log(JSON.stringify(found.sources.map(({ id, tool, account, path, files, lastActive }) => ({ id, tool, account: maskAccount(account), path, sessions: files, lastActive: lastActive ? new Date(lastActive).toISOString() : null })), null, 2));
-    if (found.sources.length === 0) log("no ai histories found. add exports with --import, or point at a folder with --claude-dir / --codex-dir.");
-    for (const s of found.sources) log(orange(s.id.padEnd(15)) + TOOL_LABEL[s.tool].padEnd(13) + comma(s.files).padStart(7) + (s.tool === "chatgpt" || s.tool === "claude-ai" || s.tool === "cursor" ? " chats   " : " logs    ") + dim(maskAccount(s.account)));
+    if (found.sources.length === 0) log("no ai histories found. add exports with --import, or point at a folder with --claude-dir / --codex-dir / --vibe-dir.");
+    for (const s of found.sources) log(orange(s.id.padEnd(15)) + TOOL_LABEL[s.tool].padEnd(13) + comma(s.files).padStart(7) + (s.tool === "chatgpt" || s.tool === "claude-ai" || s.tool === "cursor" || s.tool === "vibe" ? " chats   " : " logs    ") + dim(maskAccount(s.account)));
     return;
   }
   if (cmd !== "make") throw new Error("unknown command: " + cmd + "\n\n" + HELP);
